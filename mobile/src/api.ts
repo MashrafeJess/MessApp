@@ -1,0 +1,224 @@
+import { Platform } from 'react-native';
+import type {
+  AuthResponse, Bazar, CostTypeValue, Deposit, ExtraCost, Meal, MealRequest,
+  MealRequestStatusValue, Member, MessMonth, MonthSummary, MySummary, SplitTypeValue,
+} from './types';
+
+/**
+ * "localhost" means "this device", so the right host depends on where the app runs:
+ *  - web / iOS simulator -> localhost
+ *  - Android emulator    -> 10.0.2.2 (the emulator's alias for the host machine)
+ *  - a real phone        -> set EXPO_PUBLIC_API_URL to the PC's LAN IP
+ */
+function defaultBaseUrl(): string {
+  if (Platform.OS === 'android') return 'http://10.0.2.2:5008';
+  return 'http://localhost:5008';
+}
+
+export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? defaultBaseUrl()).replace(/\/$/, '');
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+/** The API answers with either { message } or an RFC 9110 ValidationProblemDetails. */
+function readError(body: any, status: number): string {
+  if (body && typeof body.message === 'string') return body.message;
+  if (body && body.errors && typeof body.errors === 'object') {
+    const first = Object.values(body.errors as Record<string, string[]>)
+      .flat()
+      .filter(Boolean);
+    if (first.length) return first.join('\n');
+  }
+  if (body && typeof body.title === 'string') return body.title;
+  if (status === 401) return 'Your session has expired. Please sign in again.';
+  if (status === 403) return 'Only a manager can do that.';
+  if (status === 404) return 'That item was not found.';
+  return `Request failed (${status}).`;
+}
+
+type Options = {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  token?: string | null;
+  /** Raw response wanted (file downloads). */
+  raw?: boolean;
+};
+
+export async function request<T>(path: string, options: Options = {}): Promise<T> {
+  const { method = 'GET', body, token, raw } = options;
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      method,
+      headers: {
+        Accept: 'application/json',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+  } catch {
+    throw new ApiError(`Could not reach the server at ${API_URL}. Is the API running?`, 0);
+  }
+
+  if (raw) {
+    if (!response.ok) throw new ApiError(readError(null, response.status), response.status);
+    return response as unknown as T;
+  }
+
+  if (response.status === 204) return undefined as T;
+
+  const text = await response.text();
+  const data = text ? safeParse(text) : null;
+
+  if (!response.ok) throw new ApiError(readError(data, response.status), response.status);
+  return data as T;
+}
+
+function safeParse(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** The token carries memberId; the login response does not. */
+export function memberIdFromToken(token: string): number | null {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return null;
+    const normalised = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalised + '='.repeat((4 - (normalised.length % 4)) % 4);
+    const json = typeof atob === 'function'
+      ? decodeURIComponent(
+          atob(padded)
+            .split('')
+            .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+            .join(''),
+        )
+      : Buffer.from(padded, 'base64').toString('utf8');
+    const claims = JSON.parse(json);
+    const raw = claims.memberId;
+    const value = typeof raw === 'string' ? parseInt(raw, 10) : raw;
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+const qs = (params: Record<string, string | number | boolean | undefined | null>) => {
+  const parts = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+  return parts.length ? `?${parts.join('&')}` : '';
+};
+
+/** Every endpoint the app uses, in one place. */
+export const api = {
+  login: (phone: string, password: string) =>
+    request<AuthResponse>('/api/auth/login', { method: 'POST', body: { phone, password } }),
+
+  register: (t: string, body: { phone: string; password: string; memberName: string; isManager: boolean }) =>
+    request<{ message: string }>('/api/auth/register', { method: 'POST', body, token: t }),
+
+  changePassword: (t: string, currentPassword: string, newPassword: string) =>
+    request<{ message: string }>('/api/auth/change-password', {
+      method: 'POST', body: { currentPassword, newPassword }, token: t,
+    }),
+
+  members: (t: string, activeOnly = false) =>
+    request<Member[]>(`/api/members${qs({ activeOnly })}`, { token: t }),
+
+  createMember: (t: string, body: { name: string; phone?: string | null; joinDate?: string | null; sortOrder: number }) =>
+    request<Member>('/api/members', { method: 'POST', body, token: t }),
+
+  updateMember: (t: string, id: number, body: { name: string; phone?: string | null; sortOrder: number }) =>
+    request<Member>(`/api/members/${id}`, { method: 'PUT', body, token: t }),
+
+  setMemberActive: (t: string, id: number, value: boolean) =>
+    request<{ message: string }>(`/api/members/${id}/active${qs({ value })}`, { method: 'PATCH', token: t }),
+
+  months: (t: string) => request<MessMonth[]>('/api/months', { token: t }),
+
+  createMonth: (t: string, year: number, month: number) =>
+    request<MessMonth>('/api/months', { method: 'POST', body: { year, month }, token: t }),
+
+  closeMonth: (t: string, id: number) =>
+    request<{ message: string }>(`/api/months/${id}/close`, { method: 'POST', token: t }),
+
+  monthSummary: (t: string, id: number) =>
+    request<MonthSummary>(`/api/months/${id}/summary`, { token: t }),
+
+  mySummary: (t: string, monthId: number) =>
+    request<MySummary>(`/api/me/summary${qs({ monthId })}`, { token: t }),
+
+  meals: (t: string, params: { monthId?: number; memberId?: number; date?: string }) =>
+    request<Meal[]>(`/api/meals${qs(params)}`, { token: t }),
+
+  createMeal: (t: string, body: { messMonthId: number; memberId: number; date: string; count: number }) =>
+    request<Meal>('/api/meals', { method: 'POST', body, token: t }),
+
+  updateMeal: (t: string, id: number, count: number) =>
+    request<Meal>(`/api/meals/${id}`, { method: 'PUT', body: { count }, token: t }),
+
+  deleteMeal: (t: string, id: number) =>
+    request<void>(`/api/meals/${id}`, { method: 'DELETE', token: t }),
+
+  mealRequests: (t: string, params: { monthId?: number; status?: MealRequestStatusValue }) =>
+    request<MealRequest[]>(`/api/meal-requests${qs(params)}`, { token: t }),
+
+  createMealRequest: (t: string, body: { messMonthId: number; date: string; count: number; note?: string | null }) =>
+    request<MealRequest>('/api/meal-requests', { method: 'POST', body, token: t }),
+
+  reviewMealRequest: (t: string, id: number, approve: boolean, note?: string | null) =>
+    request<{ message: string }>(`/api/meal-requests/${id}/${approve ? 'approve' : 'reject'}`, {
+      method: 'POST', body: { note: note ?? null }, token: t,
+    }),
+
+  bazars: (t: string, params: { monthId?: number; memberId?: number; date?: string }) =>
+    request<Bazar[]>(`/api/bazars${qs(params)}`, { token: t }),
+
+  createBazar: (t: string, body: { messMonthId: number; date: string; amount: number; boughtByMemberId: number; note?: string | null }) =>
+    request<Bazar>('/api/bazars', { method: 'POST', body, token: t }),
+
+  updateBazar: (t: string, id: number, body: { date: string; amount: number; boughtByMemberId: number; note?: string | null }) =>
+    request<Bazar>(`/api/bazars/${id}`, { method: 'PUT', body, token: t }),
+
+  deleteBazar: (t: string, id: number) =>
+    request<void>(`/api/bazars/${id}`, { method: 'DELETE', token: t }),
+
+  deposits: (t: string, params: { monthId?: number; memberId?: number; date?: string }) =>
+    request<Deposit[]>(`/api/deposits${qs(params)}`, { token: t }),
+
+  createDeposit: (t: string, body: { messMonthId: number; memberId: number; amount: number; date: string; note?: string | null }) =>
+    request<Deposit>('/api/deposits', { method: 'POST', body, token: t }),
+
+  updateDeposit: (t: string, id: number, body: { memberId: number; amount: number; date: string; note?: string | null }) =>
+    request<Deposit>(`/api/deposits/${id}`, { method: 'PUT', body, token: t }),
+
+  deleteDeposit: (t: string, id: number) =>
+    request<void>(`/api/deposits/${id}`, { method: 'DELETE', token: t }),
+
+  extraCosts: (t: string, monthId?: number) =>
+    request<ExtraCost[]>(`/api/extra-costs${qs({ monthId })}`, { token: t }),
+
+  createExtraCost: (t: string, body: { messMonthId: number; type: CostTypeValue; splitType: SplitTypeValue; amount: number; note?: string | null }) =>
+    request<ExtraCost>('/api/extra-costs', { method: 'POST', body, token: t }),
+
+  updateExtraCost: (t: string, id: number, body: { type: CostTypeValue; splitType: SplitTypeValue; amount: number; note?: string | null }) =>
+    request<ExtraCost>(`/api/extra-costs/${id}`, { method: 'PUT', body, token: t }),
+
+  deleteExtraCost: (t: string, id: number) =>
+    request<void>(`/api/extra-costs/${id}`, { method: 'DELETE', token: t }),
+
+  reportBlob: (t: string, monthId: number, kind: 'pdf' | 'excel') =>
+    request<Response>(`/api/months/${monthId}/reports/${kind}`, { token: t, raw: true }),
+};

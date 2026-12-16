@@ -1,248 +1,264 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
-  Keyboard,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
+  ActivityIndicator, Platform, Pressable, RefreshControl, SafeAreaView, ScrollView,
+  StyleSheet, Text, View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import * as SecureStore from 'expo-secure-store';
-
-type AuthResponse = {
-  token: string;
-  expiresAt: string;
-  role: string;
-  name: string;
-};
-
-const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://10.0.2.2:5008').replace(/\/$/, '');
+import { MessProvider, useMess } from './src/appdata';
+import { Pill, Sheet } from './src/components/ui';
+import { managerTabs, memberTabs, type TabKey } from './src/navigation';
+import { SessionProvider, useSession } from './src/session';
+import { colors, MAX_WIDTH, monthName, radius } from './src/theme';
+import LoginScreen from './src/screens/LoginScreen';
+import MealsScreen from './src/screens/MealsScreen';
+import MoneyScreen from './src/screens/MoneyScreen';
+import MoreScreen, { type MorePage } from './src/screens/MoreScreen';
+import OverviewScreen from './src/screens/OverviewScreen';
+import RequestsScreen from './src/screens/RequestsScreen';
 
 export default function App() {
-  const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [account, setAccount] = useState<AuthResponse | null>(null);
-
-  async function signIn() {
-    Keyboard.dismiss();
-    setError('');
-
-    const cleanPhone = phone.trim();
-    if (!cleanPhone || !password) {
-      setError('Enter your phone number and password to continue.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const response = await fetch(`${API_URL}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ phone: cleanPhone, password }),
-      });
-
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        if (response.status === 401) {
-          setError('That phone number and password do not match. Try again.');
-        } else if (response.status === 400) {
-          setError('Check your phone number and password, then try again.');
-        } else {
-          setError(data.message ?? 'We could not sign you in. Please try again.');
-        }
-        return;
-      }
-
-      const result = data as AuthResponse;
-      await SecureStore.setItemAsync('messapp.authToken', result.token);
-      setAccount(result);
-      setPassword('');
-    } catch {
-      setError(`Could not reach the server. Check that the API is running at ${API_URL}.`);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function signOut() {
-    await SecureStore.deleteItemAsync('messapp.authToken');
-    setAccount(null);
-  }
-
   return (
-    <View style={styles.screen}>
-      <StatusBar style="dark" />
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={styles.topBar}>
-            <View style={styles.brandMark}><Text style={styles.brandMarkText}>M</Text></View>
-            <Text style={styles.brandName}>mess<Text style={styles.brandAccent}>mate</Text></Text>
-            <View style={styles.topBarSpacer} />
-            <View style={styles.onlineDot} />
-            <Text style={styles.topBarLabel}>YOUR MESS, IN SYNC</Text>
-          </View>
-
-          <View style={styles.hero}>
-            <View style={styles.eyebrow}><View style={styles.eyebrowLine} /><Text style={styles.eyebrowText}>WELCOME BACK</Text></View>
-            <Text style={styles.title}>{account ? 'You’re signed in.' : 'Good to see\nyou again.'}</Text>
-            <Text style={styles.subtitle}>
-              {account
-                ? 'Your mess is right where you left it.'
-                : 'Sign in to pick up where your mess left off.'}
-            </Text>
-          </View>
-
-          {account ? (
-            <View style={styles.signedInCard}>
-              <View style={styles.avatar}><Text style={styles.avatarText}>{account.name.slice(0, 1).toUpperCase()}</Text></View>
-              <Text style={styles.signedInLabel}>SIGNED IN AS</Text>
-              <Text style={styles.signedInName}>{account.name}</Text>
-              <View style={styles.rolePill}><Text style={styles.roleText}>{account.role.toUpperCase()}</Text></View>
-              <Pressable onPress={signOut} style={styles.secondaryButton}>
-                <Text style={styles.secondaryButtonText}>Sign out</Text>
-              </Pressable>
-            </View>
-          ) : (
-            <View style={styles.formCard}>
-              <Text style={styles.formHeading}>Sign in to your account</Text>
-              <Text style={styles.formHint}>Use the phone number registered with your mess.</Text>
-
-              <Text style={styles.label}>PHONE NUMBER</Text>
-              <View style={styles.inputWrap}>
-                <Text style={styles.inputPrefix}>+88</Text>
-                <View style={styles.inputDivider} />
-                <TextInput
-                  accessibilityLabel="Phone number"
-                  autoComplete="tel"
-                  keyboardType="phone-pad"
-                  maxLength={20}
-                  onChangeText={setPhone}
-                  onSubmitEditing={signIn}
-                  placeholder="01XXXXXXXXX"
-                  placeholderTextColor="#9AA39E"
-                  returnKeyType="next"
-                  style={styles.input}
-                  value={phone}
-                />
-              </View>
-
-              <View style={styles.passwordLabelRow}>
-                <Text style={styles.label}>PASSWORD</Text>
-              </View>
-              <View style={styles.inputWrap}>
-                <TextInput
-                  accessibilityLabel="Password"
-                  autoCapitalize="none"
-                  autoComplete="current-password"
-                  onChangeText={setPassword}
-                  onSubmitEditing={signIn}
-                  placeholder="Enter your password"
-                  placeholderTextColor="#9AA39E"
-                  returnKeyType="go"
-                  secureTextEntry={!showPassword}
-                  style={styles.input}
-                  value={password}
-                />
-                <Pressable accessibilityRole="button" onPress={() => setShowPassword(!showPassword)} hitSlop={10}>
-                  <Text style={styles.showPassword}>{showPassword ? 'HIDE' : 'SHOW'}</Text>
-                </Pressable>
-              </View>
-
-              {error ? (
-                <View accessibilityLiveRegion="polite" style={styles.errorBox}>
-                  <Text style={styles.errorMark}>!</Text>
-                  <Text style={styles.errorText}>{error}</Text>
-                </View>
-              ) : null}
-
-              <Pressable
-                accessibilityRole="button"
-                disabled={loading}
-                onPress={signIn}
-                style={({ pressed }) => [styles.primaryButton, pressed && !loading && styles.buttonPressed, loading && styles.buttonDisabled]}
-              >
-                {loading ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.primaryButtonText}>Sign in  →</Text>}
-              </Pressable>
-
-              <View style={styles.secureNote}>
-                <Text style={styles.lockIcon}>▣</Text>
-                <Text style={styles.secureText}>Your account details are kept secure.</Text>
-              </View>
-            </View>
-          )}
-
-          <View style={styles.footer}>
-            <Text style={styles.footerText}>NEED AN ACCOUNT? </Text>
-            <Text style={styles.footerDetail}>Ask your mess manager to add you.</Text>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </View>
+    <SessionProvider>
+      <Root />
+    </SessionProvider>
   );
 }
 
-const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  screen: { flex: 1, backgroundColor: '#F5F6F1' },
-  scrollContent: { flexGrow: 1, paddingHorizontal: 24, paddingTop: 18, paddingBottom: 28, maxWidth: 560, width: '100%', alignSelf: 'center' },
-  topBar: { height: 48, flexDirection: 'row', alignItems: 'center' },
-  brandMark: { width: 34, height: 34, borderRadius: 11, backgroundColor: '#174D3A', alignItems: 'center', justifyContent: 'center', marginRight: 9 },
-  brandMarkText: { color: '#FFFFFF', fontSize: 18, fontWeight: '800' },
-  brandName: { color: '#18392D', fontSize: 19, fontWeight: '800', letterSpacing: -0.7 },
-  brandAccent: { color: '#78A75A' },
-  topBarSpacer: { flex: 1 },
-  onlineDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#78A75A', marginRight: 7 },
-  topBarLabel: { color: '#819087', fontSize: 9, fontWeight: '700', letterSpacing: 1.1 },
-  hero: { paddingTop: 58, paddingBottom: 30 },
-  eyebrow: { flexDirection: 'row', alignItems: 'center', marginBottom: 16 },
-  eyebrowLine: { width: 22, height: 2, backgroundColor: '#78A75A', marginRight: 9 },
-  eyebrowText: { color: '#59814A', fontSize: 10, fontWeight: '800', letterSpacing: 1.7 },
-  title: { color: '#18392D', fontSize: 39, lineHeight: 44, fontWeight: '800', letterSpacing: -1.7 },
-  subtitle: { color: '#728078', fontSize: 14, lineHeight: 21, marginTop: 12 },
-  formCard: { backgroundColor: '#FFFFFF', borderRadius: 22, padding: 22, borderWidth: 1, borderColor: '#E8EBE5', shadowColor: '#18392D', shadowOpacity: 0.05, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 2 },
-  formHeading: { color: '#18392D', fontSize: 18, fontWeight: '750' },
-  formHint: { color: '#859088', fontSize: 12, marginTop: 6, marginBottom: 26 },
-  label: { color: '#5F7067', fontSize: 9, fontWeight: '800', letterSpacing: 1.4, marginBottom: 9 },
-  inputWrap: { height: 54, borderWidth: 1, borderColor: '#E2E7E0', borderRadius: 12, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', backgroundColor: '#FCFDFB', marginBottom: 20 },
-  inputPrefix: { color: '#668071', fontSize: 13, fontWeight: '700' },
-  inputDivider: { width: 1, height: 20, backgroundColor: '#E1E7E1', marginHorizontal: 12 },
-  input: { flex: 1, height: '100%', color: '#18392D', fontSize: 14 },
-  passwordLabelRow: { flexDirection: 'row', justifyContent: 'space-between' },
-  showPassword: { color: '#59814A', fontSize: 9, fontWeight: '800', letterSpacing: 1, paddingVertical: 8, paddingLeft: 10 },
-  errorBox: { backgroundColor: '#FFF2EF', borderColor: '#F4D5CE', borderWidth: 1, borderRadius: 10, padding: 11, flexDirection: 'row', alignItems: 'center', marginTop: -3, marginBottom: 15 },
-  errorMark: { color: '#B74E3D', fontWeight: '800', marginRight: 8 },
-  errorText: { color: '#9A4033', fontSize: 12, lineHeight: 17, flex: 1 },
-  primaryButton: { height: 54, backgroundColor: '#174D3A', borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 3 },
-  primaryButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', letterSpacing: 0.2 },
-  buttonPressed: { backgroundColor: '#103D2D', transform: [{ scale: 0.99 }] },
-  buttonDisabled: { opacity: 0.72 },
-  secureNote: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 17 },
-  lockIcon: { color: '#729078', fontSize: 11, marginRight: 7 },
-  secureText: { color: '#879189', fontSize: 10 },
-  signedInCard: { backgroundColor: '#FFFFFF', borderRadius: 22, padding: 25, borderWidth: 1, borderColor: '#E8EBE5', alignItems: 'center' },
-  avatar: { width: 62, height: 62, borderRadius: 31, backgroundColor: '#EAF1E6', alignItems: 'center', justifyContent: 'center', marginBottom: 17 },
-  avatarText: { color: '#427246', fontSize: 25, fontWeight: '800' },
-  signedInLabel: { color: '#819087', fontSize: 9, fontWeight: '800', letterSpacing: 1.5 },
-  signedInName: { color: '#18392D', fontSize: 23, fontWeight: '800', marginTop: 5 },
-  rolePill: { backgroundColor: '#EDF4E9', borderRadius: 20, paddingHorizontal: 12, paddingVertical: 6, marginTop: 12 },
-  roleText: { color: '#527A46', fontSize: 9, fontWeight: '800', letterSpacing: 1 },
-  secondaryButton: { borderWidth: 1, borderColor: '#DCE4DC', borderRadius: 11, paddingVertical: 13, width: '100%', alignItems: 'center', marginTop: 25 },
-  secondaryButtonText: { color: '#355B46', fontWeight: '700', fontSize: 13 },
-  footer: { alignItems: 'center', justifyContent: 'center', marginTop: 25 },
-  footerText: { color: '#819087', fontSize: 9, fontWeight: '800', letterSpacing: 1.2, marginBottom: 5 },
-  footerDetail: { color: '#758078', fontSize: 11 },
+function Root() {
+  const { session, restoring } = useSession();
+
+  if (restoring) {
+    return (
+      <View style={st.splash}>
+        <StatusBar style="dark" />
+        <View style={st.splashMark}><Text style={st.splashMarkText}>M</Text></View>
+        <ActivityIndicator color={colors.primary} />
+      </View>
+    );
+  }
+
+  if (!session) return <LoginScreen />;
+
+  return (
+    <MessProvider>
+      <Shell />
+    </MessProvider>
+  );
+}
+
+function Shell() {
+  const { session, isManager } = useSession();
+  const { month, months, selectMonth, reload, error, touch } = useMess();
+
+  const [tab, setTab] = useState<TabKey>('overview');
+  const [morePage, setMorePage] = useState<MorePage>('home');
+  const [switching, setSwitching] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const tabs = isManager ? managerTabs : memberTabs;
+  const current = tabs.find((t) => t.key === tab) ?? tabs[0];
+
+  // Leaving the More tab always returns to its menu.
+  useEffect(() => {
+    if (tab !== 'more') setMorePage('home');
+  }, [tab]);
+
+  async function refresh() {
+    setRefreshing(true);
+    await reload();
+    touch();
+    setRefreshing(false);
+  }
+
+  const showBack = tab === 'more' && morePage !== 'home';
+  const heading = showBack
+    ? morePage === 'members' ? 'Members' : morePage === 'months' ? 'Mess months' : 'Month report'
+    : current.label;
+
+  return (
+    <SafeAreaView style={st.safe}>
+      <StatusBar style="dark" />
+
+      <View style={st.header}>
+        <View style={st.headerTop}>
+          {showBack ? (
+            <Pressable
+              accessibilityLabel="Back"
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={() => setMorePage('home')}
+              style={st.back}
+            >
+              <Text style={st.backText}>‹</Text>
+            </Pressable>
+          ) : (
+            <View style={st.brandMark}><Text style={st.brandMarkText}>M</Text></View>
+          )}
+
+          <View style={{ flex: 1 }}>
+            <Text style={st.headerTitle}>{heading}</Text>
+            <Text numberOfLines={1} style={st.headerSub}>
+              {session?.name} · {session?.role}
+            </Text>
+          </View>
+
+          <Pressable
+            accessibilityLabel="Switch month"
+            accessibilityRole="button"
+            disabled={months.length === 0}
+            onPress={() => setSwitching(true)}
+            style={({ pressed }) => [st.monthChip, pressed && st.monthChipPressed]}
+          >
+            <Text style={st.monthChipText}>
+              {month ? `${monthName(month.month).slice(0, 3)} ${month.year}` : 'No month'}
+            </Text>
+            {month?.isClosed ? <View style={st.closedDot} /> : null}
+            <Text style={st.monthChipCaret}>▾</Text>
+          </Pressable>
+        </View>
+      </View>
+
+      <ScrollView
+        contentContainerStyle={st.content}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={<RefreshControl onRefresh={refresh} refreshing={refreshing} tintColor={colors.primary} />}
+      >
+        {error ? (
+          <View style={st.errorBox}><Text style={st.errorText}>{error}</Text></View>
+        ) : null}
+
+        {tab === 'overview' ? <OverviewScreen go={setTab} /> : null}
+        {tab === 'meals' ? <MealsScreen /> : null}
+        {tab === 'money' ? <MoneyScreen /> : null}
+        {tab === 'requests' ? <RequestsScreen /> : null}
+        {tab === 'more' ? <MoreScreen page={morePage} setPage={setMorePage} /> : null}
+
+        <View style={{ height: 24 }} />
+      </ScrollView>
+
+      <View style={st.tabBar}>
+        {tabs.map((t) => {
+          const active = t.key === tab;
+          return (
+            <Pressable
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              key={t.key}
+              onPress={() => setTab(t.key)}
+              style={st.tab}
+            >
+              <Text style={[st.tabSymbol, active && st.tabSymbolActive]}>{t.symbol}</Text>
+              <Text numberOfLines={1} style={[st.tabLabel, active && st.tabLabelActive]}>{t.label}</Text>
+              {active ? <View style={st.tabUnderline} /> : null}
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <Sheet
+        onClose={() => setSwitching(false)}
+        subtitle="Everything in the app follows the month you pick."
+        title="Switch month"
+        visible={switching}
+      >
+        {months.map((m) => {
+          const selected = m.id === month?.id;
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              key={m.id}
+              onPress={() => {
+                selectMonth(m.id);
+                setSwitching(false);
+              }}
+              style={({ pressed }) => [st.monthRow, pressed && st.monthRowPressed, selected && st.monthRowOn]}
+            >
+              <Text style={st.monthRowText}>{monthName(m.month)} {m.year}</Text>
+              <Pill
+                text={selected ? 'SHOWING' : m.isClosed ? 'CLOSED' : 'OPEN'}
+                tone={selected ? 'good' : m.isClosed ? 'neutral' : 'info'}
+              />
+            </Pressable>
+          );
+        })}
+      </Sheet>
+    </SafeAreaView>
+  );
+}
+
+const st = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: colors.bg },
+  splash: { flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center', gap: 22 },
+  splashMark: {
+    width: 54, height: 54, borderRadius: 17, backgroundColor: colors.primary,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  splashMarkText: { color: '#FFFFFF', fontSize: 26, fontWeight: '800' },
+
+  header: {
+    backgroundColor: colors.bg, borderBottomWidth: 1, borderBottomColor: colors.border,
+    paddingTop: Platform.OS === 'android' ? 14 : 6,
+  },
+  headerTop: {
+    flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 20,
+    paddingBottom: 13, width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center',
+  },
+  brandMark: {
+    width: 34, height: 34, borderRadius: 11, backgroundColor: colors.primary,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  brandMarkText: { color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
+  back: {
+    width: 34, height: 34, borderRadius: 11, backgroundColor: '#E9EDE6',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  backText: { color: colors.ink, fontSize: 21, fontWeight: '700', lineHeight: 24 },
+  headerTitle: { color: colors.ink, fontSize: 18, fontWeight: '800', letterSpacing: -0.5 },
+  headerSub: { color: colors.faint, fontSize: 10.5, marginTop: 2 },
+
+  monthChip: {
+    flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.card,
+    borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill,
+    paddingHorizontal: 12, paddingVertical: 8,
+  },
+  monthChipPressed: { backgroundColor: colors.accentSoft },
+  monthChipText: { color: colors.ink, fontSize: 11.5, fontWeight: '800' },
+  monthChipCaret: { color: colors.faint, fontSize: 9 },
+  closedDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.warn },
+
+  content: {
+    paddingHorizontal: 20, paddingTop: 20, paddingBottom: 8,
+    width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center',
+  },
+
+  errorBox: {
+    backgroundColor: colors.dangerSoft, borderColor: colors.dangerBorder, borderWidth: 1,
+    borderRadius: 10, padding: 12, marginBottom: 16,
+  },
+  errorText: { color: colors.dangerInk, fontSize: 12, lineHeight: 17 },
+
+  tabBar: {
+    flexDirection: 'row', backgroundColor: colors.card, borderTopWidth: 1,
+    borderTopColor: colors.border, paddingTop: 7, paddingBottom: Platform.OS === 'ios' ? 20 : 9,
+    width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center',
+  },
+  tab: { flex: 1, alignItems: 'center', gap: 3, paddingVertical: 3 },
+  tabSymbol: { fontSize: 15, color: '#A3ADA4' },
+  tabSymbolActive: { color: colors.primary },
+  tabLabel: { fontSize: 9.5, fontWeight: '700', color: '#9CA69D', letterSpacing: 0.2 },
+  tabLabelActive: { color: colors.primary, fontWeight: '800' },
+  tabUnderline: {
+    position: 'absolute', top: -7, width: 26, height: 3,
+    borderBottomLeftRadius: 3, borderBottomRightRadius: 3, backgroundColor: colors.accent,
+  },
+
+  monthRow: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    paddingVertical: 15, paddingHorizontal: 15, borderRadius: radius.md, marginBottom: 8,
+    backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border,
+  },
+  monthRowPressed: { backgroundColor: '#F4F7F2' },
+  monthRowOn: { borderColor: colors.accent, backgroundColor: '#F6FAF3' },
+  monthRowText: { color: colors.ink, fontSize: 14.5, fontWeight: '700' },
 });

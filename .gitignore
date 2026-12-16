@@ -8,3 +8,10 @@ TestResults/
 .env.*
 !.env.example
 appsettings.Development.json
+
+# Node / Expo (mobile client)
+node_modules/
+.expo/
+dist/
+web-build/
+npm-debug.log*
