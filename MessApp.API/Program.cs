@@ -15,10 +15,13 @@ using MessApp.Infrastructure.Months;    // NEW
 using MessApp.Infrastructure.Meals;
 using MessApp.Infrastructure.Finance;
 using MessApp.Infrastructure.Notifications;
+using MessApp.API;
 using MessApp.API.Middleware;
 using MessApp.API.Validation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.EntityFrameworkCore;
@@ -133,6 +136,51 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     });
 builder.Services.AddAuthorization();
 
+// Throttle sign-in attempts. Passwords are bcrypt-hashed at cost 11 (~100ms each),
+// so this plus the hashing cost makes an online brute force impractical.
+//
+// Partitioned by client IP, which is only meaningful because UseForwardedHeaders
+// runs before the limiter and replaces the proxy's address with the real caller's.
+// A whole mess typically shares one NAT address, so the window is sized for several
+// people fumbling a password rather than for a single user.
+builder.Services.AddRateLimiter(options =>
+{
+    // A fixed window rather than a sliding one, specifically so Retry-After can be
+    // honest: a sliding window returns permits only when the segment they were spent
+    // in rolls out, which is up to a full window later than the next segment boundary
+    // it reports. Telling a locked-out user the wrong number is worse than the small
+    // burst a fixed window allows at the boundary.
+    options.AddPolicy(RateLimitPolicies.Login, httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(5),
+                QueueLimit = 0,          // reject immediately; never make a caller wait
+            }));
+
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        // Tell well-behaved clients when to come back.
+        var retryAfter = context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var value)
+            ? (int)Math.Ceiling(value.TotalSeconds)
+            : 60;
+        context.HttpContext.Response.Headers.RetryAfter = retryAfter.ToString();
+
+        context.HttpContext.RequestServices
+            .GetRequiredService<ILoggerFactory>()
+            .CreateLogger("RateLimiter")
+            .LogWarning("Sign-in throttled for {ClientIp}", context.HttpContext.Connection.RemoteIpAddress);
+
+        context.HttpContext.Response.ContentType = "application/json";
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new { message = $"Too many sign-in attempts. Try again in {retryAfter} seconds." },
+            cancellationToken);
+    };
+});
+
 builder.Services.AddControllers(options => options.Filters.Add<FluentValidationActionFilter>());
 builder.Services.AddOpenApi(options =>
 {
@@ -239,6 +287,7 @@ if (app.Environment.IsDevelopment())
     app.UseHttpsRedirection();
 }
 app.UseCors("ClientApp");
+app.UseRateLimiter();      // after CORS, so preflight requests are never throttled
 app.UseAuthentication();   // must come before UseAuthorization
 app.UseAuthorization();
 app.MapControllers();

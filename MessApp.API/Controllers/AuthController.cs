@@ -1,4 +1,6 @@
-﻿using MessApp.Application.Auth;
+using MessApp.API;
+using MessApp.Application.Auth;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -14,6 +16,7 @@ public class AuthController : ControllerBase
     // Anyone can try to log in
     [HttpPost("login")]
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.Login)]
     public async Task<IActionResult> Login(LoginRequest request)
     {
         var result = await _auth.LoginAsync(request);
