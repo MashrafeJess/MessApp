@@ -29,15 +29,28 @@ Migrations run automatically on startup, so the schema is created on first boot.
 
 ## 2. Secrets
 
-Generate a real JWT signing key — the one in `appsettings.json` is a placeholder,
-has been in git since the first commit, and the API now **refuses to start** with
-it outside Development:
+`appsettings.json` ships **no** JWT key — `Jwt:Key` is an empty string there, and
+the API refuses to start until a real one is supplied. Generate one per
+environment:
 
 ```bash
-openssl rand -base64 48
+openssl rand -base64 64
 ```
 
+The original key (`ChangeThisToAVeryLong…`) was committed in `e66f144` and is
+therefore public forever. It is on a denylist in `Program.cs` and is rejected in
+**every** environment, Development included — do not copy it back out of history.
+
+Where the key goes:
+
+| Environment | Location |
+| --- | --- |
+| Local dev | `appsettings.Development.json` (gitignored) |
+| Production | `Jwt__Key` environment variable / `fly secrets set` |
+
 Rotating this key invalidates every token already issued; everyone signs in again.
+The mobile app does not yet bounce a 401 back to the login screen, so after a
+rotation users may need to force-close the app or sign out manually.
 
 ## 3. Fly.io
 

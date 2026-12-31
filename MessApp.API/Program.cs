@@ -85,17 +85,27 @@ var jwt = builder.Configuration.GetSection("Jwt").Get<JwtSettings>()
     ?? throw new InvalidOperationException("JWT settings were not configured.");
 if (string.IsNullOrWhiteSpace(jwt.Key) || Encoding.UTF8.GetByteCount(jwt.Key) < 32)
 {
-    throw new InvalidOperationException("Jwt:Key must contain at least 32 bytes.");
+    throw new InvalidOperationException(
+        "Jwt:Key is missing or shorter than 32 bytes. Anyone holding this key can mint "
+        + "Manager tokens for any member, so it is never committed -- set it per "
+        + "environment. Locally: appsettings.Development.json (gitignored). In "
+        + "production: the Jwt__Key environment variable, e.g. "
+        + "fly secrets set Jwt__Key=\"$(openssl rand -base64 64)\".");
 }
 
-// The repository ships a placeholder key. Anyone holding it can mint Manager
-// tokens, so refuse to start with it anywhere but Development.
-const string placeholderKey = "ChangeThisToAVeryLongRandomSecretKey_AtLeast32Chars!";
-if (!builder.Environment.IsDevelopment() && jwt.Key == placeholderKey)
+// Keys that have been committed to this repository at some point. Git history is
+// public forever, so these are burned: refuse them in EVERY environment, not just
+// production. Otherwise a developer who copies one out of an old commit signs real
+// tokens with a secret that anyone can read.
+string[] burnedKeys =
+[
+    "ChangeThisToAVeryLongRandomSecretKey_AtLeast32Chars!",
+];
+if (burnedKeys.Contains(jwt.Key))
 {
     throw new InvalidOperationException(
-        "Jwt:Key is still the placeholder from source control. Set a real secret via "
-        + "Jwt__Key before running outside Development.");
+        "Jwt:Key is a key that leaked through source control and must never be used "
+        + "again. Generate a fresh one with: openssl rand -base64 64");
 }
 
 builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("Jwt"));
