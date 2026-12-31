@@ -97,14 +97,14 @@ export function memberIdFromToken(token: string): number | null {
     if (!payload) return null;
     const normalised = payload.replace(/-/g, '+').replace(/_/g, '/');
     const padded = normalised + '='.repeat((4 - (normalised.length % 4)) % 4);
-    const json = typeof atob === 'function'
-      ? decodeURIComponent(
-          atob(padded)
-            .split('')
-            .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-            .join(''),
-        )
-      : Buffer.from(padded, 'base64').toString('utf8');
+    // atob is global in React Native (0.74+) and in every browser.
+    if (typeof atob !== 'function') return null;
+    const json = decodeURIComponent(
+      atob(padded)
+        .split('')
+        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+        .join(''),
+    );
     const claims = JSON.parse(json);
     const raw = claims.memberId;
     const value = typeof raw === 'string' ? parseInt(raw, 10) : raw;

@@ -1,4 +1,4 @@
-﻿using System.IdentityModel.Tokens.Jwt;
+using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
 using MessApp.Application.Auth;
@@ -61,8 +61,16 @@ public class AuthService : IAuthService
         if (await _db.Users.AnyAsync(u => u.Phone == request.Phone))
             return (false, "This phone number is already registered.");
 
-        if (request.Password.Length < 6)
-            return (false, "Password must be at least 6 characters.");
+        // Keep this in step with RegisterRequestValidator: the validator runs first for
+        // HTTP callers, but the service must not be the weaker of the two.
+        if (request.Password is null || request.Password.Length < 8
+            || !request.Password.Any(char.IsUpper) || !request.Password.Any(char.IsLower)
+            || !request.Password.Any(char.IsDigit)
+            || Encoding.UTF8.GetByteCount(request.Password) > 72)
+        {
+            return (false, "Password must be at least 8 characters with an uppercase letter, "
+                + "a lowercase letter and a number.");
+        }
 
         var member = new Member
         {

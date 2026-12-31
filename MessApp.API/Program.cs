@@ -18,6 +18,7 @@ using MessApp.Infrastructure.Notifications;
 using MessApp.API.Middleware;
 using MessApp.API.Validation;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.EntityFrameworkCore;
@@ -36,8 +37,45 @@ if (string.IsNullOrWhiteSpace(connectionString))
 }
 
 builder.Services.AddDbContext<AppDbContext>(opt =>
-    opt.UseSqlServer(connectionString,
-        sql => sql.MigrationsAssembly("MessApp.Infrastructure")));
+    opt.UseNpgsql(NormalisePostgresConnectionString(connectionString),
+        npgsql => npgsql.MigrationsAssembly("MessApp.Infrastructure")));
+
+// Neon, Fly and most hosts hand out a postgres:// URL, which Npgsql cannot parse.
+// Accept either that or a normal key/value connection string.
+static string NormalisePostgresConnectionString(string value)
+{
+    if (!value.StartsWith("postgres://", StringComparison.OrdinalIgnoreCase)
+        && !value.StartsWith("postgresql://", StringComparison.OrdinalIgnoreCase))
+    {
+        return value;
+    }
+
+    var uri = new Uri(value);
+    var credentials = uri.UserInfo.Split(':', 2);
+    var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+
+    var builder = new Npgsql.NpgsqlConnectionStringBuilder
+    {
+        Host = uri.Host,
+        Port = uri.IsDefaultPort ? 5432 : uri.Port,
+        Database = uri.AbsolutePath.TrimStart('/'),
+        Username = Uri.UnescapeDataString(credentials[0]),
+        Password = credentials.Length > 1 ? Uri.UnescapeDataString(credentials[1]) : string.Empty,
+    };
+
+    // Managed Postgres is TLS-only; honour an explicit sslmode when one is given.
+    builder.SslMode = (query["sslmode"] ?? "require").ToLowerInvariant() switch
+    {
+        "disable" => Npgsql.SslMode.Disable,
+        "allow" => Npgsql.SslMode.Allow,
+        "prefer" => Npgsql.SslMode.Prefer,
+        "verify-ca" => Npgsql.SslMode.VerifyCA,
+        "verify-full" => Npgsql.SslMode.VerifyFull,
+        _ => Npgsql.SslMode.Require,
+    };
+
+    return builder.ConnectionString;
+}
 
 // JWT settings
 var jwt = builder.Configuration.GetSection("Jwt").Get<JwtSettings>()
@@ -45,6 +83,16 @@ var jwt = builder.Configuration.GetSection("Jwt").Get<JwtSettings>()
 if (string.IsNullOrWhiteSpace(jwt.Key) || Encoding.UTF8.GetByteCount(jwt.Key) < 32)
 {
     throw new InvalidOperationException("Jwt:Key must contain at least 32 bytes.");
+}
+
+// The repository ships a placeholder key. Anyone holding it can mint Manager
+// tokens, so refuse to start with it anywhere but Development.
+const string placeholderKey = "ChangeThisToAVeryLongRandomSecretKey_AtLeast32Chars!";
+if (!builder.Environment.IsDevelopment() && jwt.Key == placeholderKey)
+{
+    throw new InvalidOperationException(
+        "Jwt:Key is still the placeholder from source control. Set a real secret via "
+        + "Jwt__Key before running outside Development.");
 }
 
 builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("Jwt"));
@@ -104,7 +152,19 @@ builder.Services.AddOpenApi(options =>
     options.AddOperationTransformer<BearerSecurityOperationTransformer>();
 });
 
+// Cloudflare and Fly both terminate TLS and forward plain HTTP into the container,
+// so without this the app thinks every request is insecure and logs the proxy's IP.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    // The proxy addresses are not fixed, and only the platform can reach the container.
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
 var app = builder.Build();
+
+app.UseForwardedHeaders();
 
 // Apply pending migrations before accessing tables, then seed the first Manager.
 using (var scope = app.Services.CreateScope())
@@ -171,11 +231,20 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseMiddleware<GlobalExceptionMiddleware>();
-app.UseHttpsRedirection();
+
+// In production Fly serves HTTPS and forwards HTTP inward (force_https in fly.toml),
+// so redirecting inside the container would bounce the request forever.
+if (app.Environment.IsDevelopment())
+{
+    app.UseHttpsRedirection();
+}
 app.UseCors("ClientApp");
 app.UseAuthentication();   // must come before UseAuthorization
 app.UseAuthorization();
 app.MapControllers();
+
+// Fly polls this to decide whether an instance is ready to take traffic.
+app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 
 app.Run();
 

@@ -1,0 +1,17 @@
+**/bin/
+**/obj/
+**/node_modules/
+**/.expo/
+**/dist/
+**/web-build/
+mobile/
+.git/
+.vs/
+.github/
+**/appsettings.Development.json
+**/.env
+**/.env.*
+!**/.env.example
+Dockerfile
+.dockerignore
+*.md

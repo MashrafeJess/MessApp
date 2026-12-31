@@ -1,0 +1,129 @@
+# Deploying MessApp
+
+Production shape: **Neon** (Postgres) ← **Fly.io** (the API, in Docker) ← **Cloudflare**
+(DNS, TLS, WAF) ← **the Android app** (a signed APK you share directly).
+
+Cloudflare does not run the API. Workers execute JavaScript and Wasm; ASP.NET Core
+needs a .NET runtime. Cloudflare sits in front of Fly as DNS and proxy.
+
+---
+
+## 1. Neon
+
+1. Create a project at [neon.tech]. Pick **AWS ap-southeast-1 (Singapore)** so it
+   sits next to the Fly region below — cross-region round trips dominate latency.
+2. Copy the **pooled** connection string. It looks like:
+
+   ```
+   postgresql://neondb_owner:PASSWORD@ep-xxx-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require
+   ```
+
+   Paste it as-is. The API converts `postgres://` URLs into Npgsql's key/value
+   format at startup, so no hand-editing is needed.
+3. For local development, create a Neon **branch** and put its URL in
+   `MessApp.API/appsettings.Development.json` (git-ignored) under
+   `ConnectionStrings:DefaultConnection`. Developing against the same engine as
+   production is the point of the move off LocalDB.
+
+Migrations run automatically on startup, so the schema is created on first boot.
+
+## 2. Secrets
+
+Generate a real JWT signing key — the one in `appsettings.json` is a placeholder,
+has been in git since the first commit, and the API now **refuses to start** with
+it outside Development:
+
+```bash
+openssl rand -base64 48
+```
+
+Rotating this key invalidates every token already issued; everyone signs in again.
+
+## 3. Fly.io
+
+```bash
+fly auth login
+fly launch --no-deploy          # reserves a name; keep the existing fly.toml
+```
+
+Set the secrets (never put these in `appsettings.json`):
+
+```bash
+fly secrets set \
+  ConnectionStrings__DefaultConnection="postgresql://neondb_owner:...@ep-xxx-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require" \
+  Jwt__Key="<the generated key>" \
+  Jwt__Issuer="MessApp" \
+  Jwt__Audience="MessAppUsers" \
+  SeedManager__Phone="01700000000" \
+  SeedManager__Password="<a strong first-manager password>" \
+  Cors__AllowedOrigins__0="https://your-domain.com"
+```
+
+`SeedManager:*` only applies when the user table is empty — it creates the first
+manager account. Change that password after the first sign-in.
+
+```bash
+fly deploy
+fly logs            # watch migrations apply on first boot
+curl https://<app>.fly.dev/health
+```
+
+## 4. Cloudflare
+
+1. Add your domain to Cloudflare and point the nameservers at it.
+2. Create a `CNAME` for `api` → `<app>.fly.dev`, **proxied** (orange cloud).
+3. Set SSL/TLS mode to **Full (strict)**. Fly presents a valid certificate, so
+   Flexible would needlessly downgrade the Cloudflare↔Fly leg to plain HTTP.
+4. Tell Fly about the hostname so it issues a matching certificate:
+
+   ```bash
+   fly certs add api.your-domain.com
+   ```
+
+The API reads `X-Forwarded-Proto` and `X-Forwarded-For`, so it sees the real
+scheme and client IP through both proxies.
+
+## 5. The Android app
+
+Point the build at the deployed API and build a signed APK:
+
+1. In `mobile/eas.json`, replace `https://CHANGE-ME.your-domain.com` with
+   `https://api.your-domain.com` in the `production-apk` profile.
+2. ```bash
+   cd mobile
+   npx eas-cli@latest login
+   npm run build:apk:prod
+   ```
+
+EAS generates and stores the signing keystore on first build. **Back it up**
+(`eas credentials`) — losing it means future builds cannot update an installed app.
+
+`mobile/app.config.js` derives Android's cleartext-HTTP permission from the API
+URL, so an `https://` build automatically ships without it. Nothing to toggle.
+
+Share the resulting `.apk` link. Installers must allow "install from unknown
+sources"; updates are manual, so bump `version` in `app.json` when you reissue.
+
+---
+
+## Known gap: receipt images
+
+`BazarReceiptService` writes uploads to `ContentRootPath/App_Data/bazar-receipts`
+— a path inside the container. **Fly replaces the container on every deploy, so
+uploaded receipts are lost.** Options, cheapest first:
+
+- Move the store to **Cloudflare R2** (S3-compatible, no egress fees). The right
+  fix, and it keeps the API stateless.
+- Attach a Fly volume and mount it at `/app/App_Data`. Simpler, but pins the app
+  to one machine, and the container currently runs as a non-root user that cannot
+  write to a freshly mounted volume without an ownership fix.
+
+Until one of these is done, treat receipt upload as non-durable.
+
+## Also outstanding
+
+- **Push notifications** are wired server-side to FirebaseAdmin, but the mobile
+  app never calls `POST /api/me/push-token`, so nothing is ever delivered.
+- `Microsoft.Bcl.Cryptography` 10.0.2 carries a known high-severity advisory
+  (GHSA-jhxf-6qff-p2jg); it arrives as a transitive dependency and should be
+  pinned to a patched version.

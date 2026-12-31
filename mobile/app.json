@@ -5,12 +5,12 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
     "plugins": [
       "expo-secure-store"
     ],
     "android": {
-      "package": "com.messapp.mobile"
+      "package": "com.messapp.mobile",
+      "versionCode": 1
     },
     "ios": {
       "bundleIdentifier": "com.messapp.mobile"

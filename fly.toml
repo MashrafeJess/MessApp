@@ -1,0 +1,31 @@
+# Fly.io deployment for the MessApp API.
+# Rename `app` to whatever `fly launch` reserves for you.
+app = "messapp-api"
+primary_region = "sin"          # Singapore — closest Fly region to Bangladesh.
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  ASPNETCORE_ENVIRONMENT = "Production"
+  ASPNETCORE_URLS = "http://+:8080"
+
+[http_service]
+  internal_port = 8080
+  force_https = true            # Fly terminates TLS; the container stays plain HTTP.
+  auto_start_machines = true
+  auto_stop_machines = "suspend"
+  # Keep one machine up: it avoids cold starts, and it keeps the startup
+  # migration from running on two instances at once.
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "20s"        # Migrations run before the app serves traffic.
+    interval = "30s"
+    method = "GET"
+    path = "/health"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"              # .NET plus QuestPDF/ClosedXML; 256mb is too tight.
