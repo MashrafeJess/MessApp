@@ -1,5 +1,5 @@
 using System.Text;
-using Amazon.S3;
+using System.Security.Claims;
 using FluentValidation;
 using MessApp.Application.Auth;
 using MessApp.Application.Members;      // NEW
@@ -21,7 +21,6 @@ using MessApp.API.Middleware;
 using MessApp.API.Validation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HttpOverrides;
-using Microsoft.AspNetCore.RateLimiting;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.OpenApi;
@@ -190,6 +189,34 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidIssuer = jwt.Issuer,
             ValidAudience = jwt.Audience,
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.Key))
+        };
+
+        opt.Events = new JwtBearerEvents
+        {
+            // A JWT is a snapshot of who signed in and when; it cannot know the
+            // account was disabled since. Tokens last 24 hours here, so without
+            // this check a member removed from the mess keeps full access for the
+            // rest of the day. One primary-key lookup per authenticated request
+            // buys immediate revocation, which at this scale is the right trade.
+            OnTokenValidated = async context =>
+            {
+                var subject = context.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+                if (!int.TryParse(subject, out var userId))
+                {
+                    context.Fail("Token carries no usable subject.");
+                    return;
+                }
+
+                var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+                var account = await db.Users.AsNoTracking()
+                    .Where(u => u.Id == userId)
+                    .Select(u => new { u.IsActive, MemberActive = u.Member == null || u.Member.IsActive })
+                    .FirstOrDefaultAsync(context.HttpContext.RequestAborted);
+
+                // Deleted, disabled login, or disabled member -- all mean "no".
+                if (account is null || !account.IsActive || !account.MemberActive)
+                    context.Fail("This account is no longer active.");
+            }
         };
     });
 builder.Services.AddAuthorization();

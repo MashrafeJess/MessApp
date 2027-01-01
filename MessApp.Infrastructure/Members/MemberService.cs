@@ -1,5 +1,6 @@
 ﻿using MessApp.Application.Members;
 using MessApp.Domain.Entities;
+using MessApp.Domain.Enums;
 using MessApp.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -59,16 +60,37 @@ public class MemberService : IMemberService
     }
 
     // Inactive member is excluded from Equal-split costs (e.g. house rent)
-    public async Task<bool> SetActiveAsync(int id, bool isActive)
+    public async Task<(bool Success, bool NotFound, string? Error)> SetActiveAsync(int id, bool isActive)
     {
         var member = await _db.Members.FindAsync(id);
-        if (member is null) return false;
+        if (member is null) return (false, true, null);
+
+        // The login account is a SEPARATE row with its own IsActive flag, and
+        // LoginAsync checks that one. Leaving it alone meant a deactivated member
+        // could simply sign in again and get a brand new token.
+        var logins = await _db.Users.Where(u => u.MemberId == id).ToListAsync();
+
+        if (!isActive)
+        {
+            // Disabling the login is new behaviour, so it is now possible to lock
+            // the mess out of its own admin. Refuse to remove the last manager who
+            // can still sign in.
+            var managerIds = logins.Where(u => u.Role == UserRole.Manager).Select(u => u.Id).ToList();
+            if (managerIds.Count > 0)
+            {
+                var otherActiveManagers = await _db.Users
+                    .CountAsync(u => u.Role == UserRole.Manager && u.IsActive && !managerIds.Contains(u.Id));
+                if (otherActiveManagers == 0)
+                    return (false, false, "This is the only manager who can sign in. Promote someone else first.");
+            }
+        }
 
         member.IsActive = isActive;
         member.LeaveDate = isActive ? null : DateOnly.FromDateTime(DateTime.Today);
+        foreach (var login in logins) login.IsActive = isActive;
 
         await _db.SaveChangesAsync();
-        return true;
+        return (true, false, null);
     }
 
     private static MemberDto ToDto(Member m) =>

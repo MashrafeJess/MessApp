@@ -45,7 +45,9 @@ public class MembersController : ControllerBase
     [Authorize(Roles = "Manager")]
     public async Task<IActionResult> SetActive(int id, [FromQuery] bool value)
     {
-        var ok = await _members.SetActiveAsync(id, value);
-        return ok ? Ok(new { message = value ? "Member activated." : "Member deactivated." }) : NotFound();
+        var (ok, notFound, error) = await _members.SetActiveAsync(id, value);
+        if (notFound) return NotFound();
+        if (!ok) return BadRequest(new { message = error });
+        return Ok(new { message = value ? "Member activated." : "Member deactivated. Their sessions end immediately." });
     }
 }
