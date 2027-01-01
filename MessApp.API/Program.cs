@@ -1,5 +1,9 @@
 using System.Text;
+using Serilog.Formatting.Compact;
+using Serilog.Events;
+using Serilog;
 using System.Security.Claims;
+using Amazon.S3;
 using FluentValidation;
 using MessApp.Application.Auth;
 using MessApp.Application.Members;      // NEW
@@ -29,6 +33,39 @@ using Microsoft.OpenApi;
 using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Structured logging.
+//
+// Production writes newline-delimited JSON to stdout, which is what Fly.io
+// collects -- so every log line is queryable by field (StatusCode, UserId,
+// Elapsed) instead of being scraped out of prose. Development keeps a readable
+// console, because nobody wants to read JSON while running `dotnet run`.
+//
+// Nothing here logs request or response bodies, and EF Core's sensitive-data
+// logging stays off, so passwords and tokens never reach the log.
+builder.Host.UseSerilog((context, services, configuration) =>
+{
+    configuration
+        .ReadFrom.Configuration(context.Configuration)
+        .ReadFrom.Services(services)
+        .Enrich.FromLogContext()
+        .Enrich.WithProperty("Application", "MessApp.API")
+        // EF Core logs every SQL statement at Information. Useful when chasing a
+        // query, far too loud the rest of the time.
+        .MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.Hosting.Lifetime", LogEventLevel.Information);
+
+    if (context.HostingEnvironment.IsDevelopment())
+    {
+        configuration.WriteTo.Console(
+            outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}");
+    }
+    else
+    {
+        configuration.WriteTo.Console(new CompactJsonFormatter());
+    }
+});
 
 // Database (SQL Server). The connection string can be overridden with
 // ConnectionStrings__DefaultConnection in the environment.
@@ -362,6 +399,42 @@ if (app.Environment.IsDevelopment())
     app.MapGet("/swagger", () => Results.Redirect("/swagger/index.html"));
     app.MapGet("/swagger/index.html", () => Results.Content(swaggerUi, "text/html"));
 }
+
+// One summary line per request, with the fields you actually search on.
+// Placed before the exception middleware so it still records requests that blow
+// up, and after forwarded headers so the client IP is the real one.
+app.UseSerilogRequestLogging(options =>
+{
+    options.MessageTemplate =
+        "{RequestMethod} {RequestPath} responded {StatusCode} in {Elapsed:0.0} ms";
+
+    // Fly.io health-checks every few seconds. At Information that is the only
+    // thing you would ever see, so successful probes drop to Verbose.
+    options.GetLevel = (httpContext, elapsed, exception) =>
+    {
+        if (exception is not null || httpContext.Response.StatusCode >= 500) return LogEventLevel.Error;
+        if (httpContext.Response.StatusCode >= 400) return LogEventLevel.Warning;
+        if (httpContext.Request.Path.StartsWithSegments("/health")) return LogEventLevel.Verbose;
+        return LogEventLevel.Information;
+    };
+
+    options.EnrichDiagnosticContext = (diagnostics, httpContext) =>
+    {
+        // TraceId is the same value the 500 response hands the user, so a support
+        // report of "traceId X" greps straight to the request that failed.
+        diagnostics.Set("TraceId", httpContext.TraceIdentifier);
+        diagnostics.Set("ClientIp", httpContext.Connection.RemoteIpAddress?.ToString());
+
+        // Who did it. Deliberately ids and role only -- never the token, and
+        // never the phone number, which is the login name.
+        if (httpContext.User.Identity?.IsAuthenticated == true)
+        {
+            diagnostics.Set("UserId", httpContext.User.FindFirst(ClaimTypes.NameIdentifier)?.Value);
+            diagnostics.Set("MemberId", httpContext.User.FindFirst("memberId")?.Value);
+            diagnostics.Set("Role", httpContext.User.FindFirst(ClaimTypes.Role)?.Value);
+        }
+    };
+});
 
 app.UseMiddleware<GlobalExceptionMiddleware>();
 

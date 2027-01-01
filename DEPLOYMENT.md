@@ -231,6 +231,45 @@ comparison.
   `*.sql.gz` are gitignored; treat the R2 bucket as sensitive and keep it
   private.
 
+## Logging
+
+Serilog writes **newline-delimited JSON to stdout** in Production, which is what
+Fly.io collects — so `fly logs` is queryable by field rather than by grepping
+prose. Development keeps a readable console instead.
+
+One summary line per request carries the fields worth searching on:
+
+| Field | Use |
+| --- | --- |
+| `TraceId` | the same value a 500 response hands the user — the link between a bug report and the log |
+| `UserId`, `MemberId`, `Role` | who made the request |
+| `StatusCode`, `Elapsed` | numbers, so you can filter `StatusCode >= 500` or sort by slowest |
+| `ClientIp` | real only because `UseForwardedHeaders` runs first |
+
+Levels: `>=500` and unhandled exceptions are Error, `>=400` Warning, everything
+else Information. Successful `/health` probes drop to Verbose — Fly checks every
+few seconds and would otherwise be the only thing in the log.
+
+**Nothing logs request or response bodies**, and EF Core's sensitive-data logging
+is off, so passwords and tokens never reach the log. The phone number is the
+login name, so it is deliberately not enriched either — `UserId` identifies the
+account instead. If you add logging, keep it to ids.
+
+EF Core's SQL command logging is overridden to Warning. To see queries while
+debugging, set `Serilog:MinimumLevel:Override:Microsoft.EntityFrameworkCore.Database.Command`
+to `Information` — in development only, since parameter values can appear.
+
+Configuration lives under the `Serilog` section of `appsettings.json` (the old
+`Logging` section no longer applies: `UseSerilog` replaces the default providers).
+
+### Finding one request
+
+```bash
+fly logs | grep 0HNR84VLVVQTI:00000001
+```
+
+That returns both the exception with its stack and the request summary.
+
 ## Also outstanding
 
 - **Push notifications** are wired server-side to FirebaseAdmin, but the mobile
