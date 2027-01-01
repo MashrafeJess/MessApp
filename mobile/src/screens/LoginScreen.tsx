@@ -9,16 +9,22 @@ import { useSession } from '../session';
 import { colors, MAX_WIDTH, radius } from '../theme';
 
 export default function LoginScreen() {
-  const { signIn } = useSession();
+  const { signIn, endedReason, clearEndedReason } = useSession();
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  // When the server ended the session (revoked token, deactivated account) the
+  // user is dropped here with no idea why. Say so, rather than showing a bare
+  // login form that looks like the app forgot them.
+  const notice = endedReason;
+
   async function submit() {
     Keyboard.dismiss();
     setError('');
+    clearEndedReason();
 
     const cleanPhone = phone.trim();
     if (!cleanPhone || !password) {
@@ -103,6 +109,13 @@ export default function LoginScreen() {
               </Pressable>
             </View>
 
+            {notice && !error ? (
+              <View accessibilityLiveRegion="polite" style={styles.noticeBox}>
+                <Text style={styles.noticeMark}>i</Text>
+                <Text style={styles.noticeText}>{notice}</Text>
+              </View>
+            ) : null}
+
             {error ? (
               <View accessibilityLiveRegion="polite" style={styles.errorBox}>
                 <Text style={styles.errorMark}>!</Text>
@@ -167,6 +180,9 @@ const styles = StyleSheet.create({
   inputDivider: { width: 1, height: 20, backgroundColor: '#E1E7E1', marginHorizontal: 12 },
   input: { flex: 1, height: '100%', color: colors.ink, fontSize: 14 },
   showPassword: { color: colors.accentInk, fontSize: 9, fontWeight: '800', letterSpacing: 1, paddingVertical: 8, paddingLeft: 10 },
+  noticeBox: { backgroundColor: colors.infoSoft, borderColor: colors.info, borderWidth: 1, borderRadius: 10, padding: 11, flexDirection: 'row', alignItems: 'center', marginTop: -3, marginBottom: 15 },
+  noticeMark: { color: colors.info, fontWeight: '800', marginRight: 8 },
+  noticeText: { color: colors.info, fontSize: 12, lineHeight: 17, flex: 1 },
   errorBox: { backgroundColor: colors.dangerSoft, borderColor: colors.dangerBorder, borderWidth: 1, borderRadius: 10, padding: 11, flexDirection: 'row', alignItems: 'center', marginTop: -3, marginBottom: 15 },
   errorMark: { color: colors.danger, fontWeight: '800', marginRight: 8 },
   errorText: { color: colors.dangerInk, fontSize: 12, lineHeight: 17, flex: 1 },

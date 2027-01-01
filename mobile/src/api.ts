@@ -26,6 +26,18 @@ export class ApiError extends Error {
   }
 }
 
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+/**
+ * Registered by SessionProvider. The server can end a session at any moment --
+ * a member deactivated by the manager is rejected on their very next request --
+ * so the app cannot assume a token stays good until its expiry date.
+ */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
+}
+
 /** The API answers with either { message } or an RFC 9110 ValidationProblemDetails. */
 function readError(body: any, status: number): string {
   if (body && typeof body.message === 'string') return body.message;
@@ -67,6 +79,11 @@ export async function request<T>(path: string, options: Options = {}): Promise<T
   } catch {
     throw new ApiError(`Could not reach the server at ${API_URL}. Is the API running?`, 0);
   }
+
+  // A 401 on a request we authenticated means the token is no longer accepted:
+  // revoked, or the account disabled. Sign-in failures are excluded because they
+  // carry no token, so a wrong password never drops an existing session.
+  if (response.status === 401 && token) unauthorizedHandler?.();
 
   if (raw) {
     if (!response.ok) throw new ApiError(readError(null, response.status), response.status);
