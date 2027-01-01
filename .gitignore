@@ -15,3 +15,6 @@ node_modules/
 dist/
 web-build/
 npm-debug.log*
+
+# Receipt images written by LocalDiskReceiptStorage in development
+App_Data/

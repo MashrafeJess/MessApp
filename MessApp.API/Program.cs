@@ -1,4 +1,5 @@
 using System.Text;
+using Amazon.S3;
 using FluentValidation;
 using MessApp.Application.Auth;
 using MessApp.Application.Members;      // NEW
@@ -120,6 +121,53 @@ builder.Services.AddScoped<IFinanceService, FinanceService>();
 builder.Services.AddScoped<IReportExportService, ReportExportService>();
 builder.Services.AddScoped<IMealRequestService, MealRequestService>();
 builder.Services.AddScoped<IBazarReceiptService, BazarReceiptService>();
+
+// Receipt images. The container filesystem is wiped on every deploy, so local disk
+// is a development-only answer: in production the bytes go to an S3-compatible
+// bucket (Cloudflare R2) while the Bazar row keeps only the object name.
+var receiptOptions = builder.Configuration.GetSection("ReceiptStorage").Get<ReceiptStorageOptions>()
+    ?? new ReceiptStorageOptions();
+builder.Services.Configure<ReceiptStorageOptions>(builder.Configuration.GetSection("ReceiptStorage"));
+
+if (receiptOptions.UsesObjectStorage)
+{
+    if (string.IsNullOrWhiteSpace(receiptOptions.AccessKeyId) || string.IsNullOrWhiteSpace(receiptOptions.SecretAccessKey))
+    {
+        throw new InvalidOperationException(
+            "ReceiptStorage:Bucket is set but the credentials are not. Supply "
+            + "ReceiptStorage__AccessKeyId and ReceiptStorage__SecretAccessKey.");
+    }
+
+    builder.Services.AddSingleton<IAmazonS3>(_ =>
+    {
+        var config = new AmazonS3Config
+        {
+            // R2 presents one endpoint for all buckets and ignores the region, but
+            // the SDK still insists on having one.
+            AuthenticationRegion = receiptOptions.Region,
+            ServiceURL = string.IsNullOrWhiteSpace(receiptOptions.ServiceUrl) ? null : receiptOptions.ServiceUrl,
+            // R2 has no DNS for <bucket>.<endpoint>, so keep the bucket in the path.
+            ForcePathStyle = true,
+        };
+        return new AmazonS3Client(receiptOptions.AccessKeyId, receiptOptions.SecretAccessKey, config);
+    });
+    builder.Services.AddScoped<IReceiptStorage, S3ReceiptStorage>();
+}
+else
+{
+    // Refuse to deploy with disappearing receipts. Uploads would appear to work and
+    // the images would be gone at the next release, with the database still
+    // claiming they exist.
+    if (!builder.Environment.IsDevelopment())
+    {
+        throw new InvalidOperationException(
+            "ReceiptStorage:Bucket is not configured. Receipts would be written to the "
+            + "container filesystem and lost on the next deploy. Set ReceiptStorage__Bucket, "
+            + "ReceiptStorage__ServiceUrl, ReceiptStorage__AccessKeyId and "
+            + "ReceiptStorage__SecretAccessKey (see DEPLOYMENT.md).");
+    }
+    builder.Services.AddScoped<IReceiptStorage, LocalDiskReceiptStorage>();
+}
 builder.Services.AddScoped<IPushNotificationService, PushNotificationService>();
 builder.Services.AddValidatorsFromAssemblyContaining<MessApp.Application.Validation.CreateMealRequestValidator>();
 

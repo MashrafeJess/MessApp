@@ -1,20 +1,26 @@
 using MessApp.Application.Finance;
 using MessApp.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace MessApp.Infrastructure.Finance;
 
+/// <summary>
+/// Validates receipt uploads and keeps the Bazar row in step with the stored
+/// object. Where the bytes actually live is <see cref="IReceiptStorage"/>'s problem.
+/// </summary>
 public sealed class BazarReceiptService : IBazarReceiptService
 {
     private const long MaxFileSize = 5 * 1024 * 1024;
     private readonly AppDbContext _db;
-    private readonly string _storagePath;
+    private readonly IReceiptStorage _storage;
+    private readonly ILogger<BazarReceiptService> _log;
 
-    public BazarReceiptService(AppDbContext db, IHostEnvironment environment)
+    public BazarReceiptService(AppDbContext db, IReceiptStorage storage, ILogger<BazarReceiptService> log)
     {
         _db = db;
-        _storagePath = Path.Combine(environment.ContentRootPath, "App_Data", "bazar-receipts");
+        _storage = storage;
+        _log = log;
     }
 
     public async Task<(bool Success, string? Error)> UploadAsync(int bazarId, Stream content, string contentType, long length)
@@ -24,6 +30,7 @@ public sealed class BazarReceiptService : IBazarReceiptService
         if (bazar is null) return (false, "Bazar entry not found.");
         if (bazar.MessMonth.IsClosed) return (false, "This month is closed.");
 
+        // Trust the bytes, not the declared content type.
         var header = new byte[12];
         var bytesRead = 0;
         while (bytesRead < header.Length)
@@ -36,9 +43,12 @@ public sealed class BazarReceiptService : IBazarReceiptService
         if (extension is null) return (false, "Only JPEG, PNG, or WebP receipt images are accepted.");
         if (!string.Equals(contentType, verifiedType, StringComparison.OrdinalIgnoreCase))
             return (false, "Image content type does not match the uploaded file.");
+
         if (content.CanSeek) content.Position = 0;
         else
         {
+            // Rewind by rebuilding the stream: the S3 client needs to seek in order
+            // to sign and length the body.
             var remainder = new MemoryStream();
             remainder.Write(header, 0, bytesRead);
             await content.CopyToAsync(remainder);
@@ -46,11 +56,8 @@ public sealed class BazarReceiptService : IBazarReceiptService
             content = remainder;
         }
 
-        Directory.CreateDirectory(_storagePath);
         var newName = $"{Guid.NewGuid():N}{extension}";
-        var newPath = Path.Combine(_storagePath, newName);
-        await using (var target = new FileStream(newPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            await content.CopyToAsync(target);
+        await _storage.SaveAsync(newName, content, verifiedType!);
 
         var oldName = bazar.ReceiptFileName;
         bazar.ReceiptFileName = newName;
@@ -60,11 +67,13 @@ public sealed class BazarReceiptService : IBazarReceiptService
         }
         catch
         {
-            File.Delete(newPath);
+            // The row still points at the old receipt, so the one just written is
+            // unreachable. Drop it rather than leave it to be paid for forever.
+            await SafeDeleteAsync(newName);
             throw;
         }
 
-        DeleteStoredFile(oldName);
+        await SafeDeleteAsync(oldName);
         return (true, null);
     }
 
@@ -73,8 +82,7 @@ public sealed class BazarReceiptService : IBazarReceiptService
         var fileName = await _db.Bazars.AsNoTracking().Where(x => x.Id == bazarId)
             .Select(x => x.ReceiptFileName).FirstOrDefaultAsync();
         if (fileName is null) return (null, null);
-        var extension = Path.GetExtension(fileName).ToLowerInvariant();
-        var contentType = extension switch
+        var contentType = Path.GetExtension(fileName).ToLowerInvariant() switch
         {
             ".jpg" or ".jpeg" => "image/jpeg",
             ".png" => "image/png",
@@ -82,9 +90,8 @@ public sealed class BazarReceiptService : IBazarReceiptService
             _ => null
         };
         if (contentType is null) return (null, null);
-        var path = Path.Combine(_storagePath, Path.GetFileName(fileName));
-        if (!File.Exists(path)) return (null, null);
-        return (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read), contentType);
+        var stream = await _storage.OpenAsync(fileName);
+        return stream is null ? (null, null) : (stream, contentType);
     }
 
     public async Task<(bool Success, string? Error)> DeleteAsync(int bazarId)
@@ -96,15 +103,27 @@ public sealed class BazarReceiptService : IBazarReceiptService
         var fileName = bazar.ReceiptFileName;
         bazar.ReceiptFileName = null;
         await _db.SaveChangesAsync();
-        DeleteStoredFile(fileName);
+        await SafeDeleteAsync(fileName);
         return (true, null);
     }
 
-    public void DeleteStoredFile(string? name)
+    public Task DeleteStoredFileAsync(string? fileName) => SafeDeleteAsync(fileName);
+
+    /// <summary>
+    /// The database is already the source of truth by the time we get here, so a
+    /// failed cleanup must not fail the request -- it only leaves an orphan.
+    /// </summary>
+    private async Task SafeDeleteAsync(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return;
-        var path = Path.Combine(_storagePath, Path.GetFileName(name));
-        if (File.Exists(path)) File.Delete(path);
+        try
+        {
+            await _storage.DeleteAsync(name);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Could not delete orphaned receipt {Name} from {Store}.", name, _storage.Description);
+        }
     }
 
     private static (string? Extension, string? ContentType) DetectImage(ReadOnlySpan<byte> bytes)

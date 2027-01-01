@@ -69,8 +69,35 @@ fly secrets set \
   Jwt__Audience="MessAppUsers" \
   SeedManager__Phone="01700000000" \
   SeedManager__Password="<a strong first-manager password>" \
-  Cors__AllowedOrigins__0="https://your-domain.com"
+  Cors__AllowedOrigins__0="https://your-domain.com" \
+  ReceiptStorage__Bucket="messapp-receipts" \
+  ReceiptStorage__ServiceUrl="https://<account-id>.r2.cloudflarestorage.com" \
+  ReceiptStorage__AccessKeyId="<R2 access key id>" \
+  ReceiptStorage__SecretAccessKey="<R2 secret access key>"
 ```
+
+## 3a. Receipt images (Cloudflare R2)
+
+Receipt photos **must not** live on the container filesystem: Fly.io replaces the
+machine on every deploy, so the images would vanish while the database kept
+insisting they exist. The API refuses to start in Production unless
+`ReceiptStorage__Bucket` is set.
+
+1. Cloudflare dashboard → **R2** → *Create bucket*, name it `messapp-receipts`.
+   Keep it **private** — the API proxies every download and enforces `[Authorize]`,
+   so the bucket never needs public access.
+2. **R2 → Manage API tokens → Create API token**, permission *Object Read & Write*,
+   scoped to that one bucket. Copy the Access Key ID and Secret Access Key; the
+   secret is shown once.
+3. The endpoint is `https://<account-id>.r2.cloudflarestorage.com` (your account ID
+   is on the R2 overview page). Region is always `auto`.
+4. Set the four `ReceiptStorage__*` secrets above.
+
+Free tier is 10 GB of storage with no egress charge, which is far more than a mess
+will ever use for receipt photos.
+
+Leaving `ReceiptStorage:Bucket` empty keeps receipts on local disk, which is the
+right thing for `dotnet run` on your laptop and wrong everywhere else.
 
 `SeedManager:*` only applies when the user table is empty — it creates the first
 manager account. Change that password after the first sign-in.

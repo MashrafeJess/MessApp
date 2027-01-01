@@ -59,7 +59,7 @@ public class FinanceService : IFinanceService
         var receiptFileName = item.ReceiptFileName;
         _db.Bazars.Remove(item);
         await _db.SaveChangesAsync();
-        _receipts.DeleteStoredFile(receiptFileName);
+        await _receipts.DeleteStoredFileAsync(receiptFileName);
         return (true, null);
     }
 
