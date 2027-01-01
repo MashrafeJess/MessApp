@@ -6,4 +6,5 @@
   <Project Path="MessApp.Application/MessApp.Application.csproj" />
   <Project Path="MessApp.Domain/MessApp.Domain.csproj" />
   <Project Path="MessApp.Infrastructure/MessApp.Infrastructure.csproj" />
+  <Project Path="MessApp.Tests/MessApp.Tests.csproj" />
 </Solution>

@@ -146,19 +146,90 @@ sources"; updates are manual, so bump `version` in `app.json` when you reissue.
 
 ---
 
-## Known gap: receipt images
+## Backups
 
-`BazarReceiptService` writes uploads to `ContentRootPath/App_Data/bazar-receipts`
-— a path inside the container. **Fly replaces the container on every deploy, so
-uploaded receipts are lost.** Options, cheapest first:
+Neon's **instant restore** is a rewind inside Neon, not a backup, and the window
+is short: 6 hours on Free (capped at 1 GB of history), 1 day by default on Launch
+and Scale, configurable to 7 and 30 days respectively. A deleted project can be
+recovered for 7 days, after which it is gone permanently.
 
-- Move the store to **Cloudflare R2** (S3-compatible, no egress fees). The right
-  fix, and it keeps the API stateless.
-- Attach a Fly volume and mount it at `/app/App_Data`. Simpler, but pins the app
-  to one machine, and the container currently runs as a non-root user that cannot
-  write to a freshly mounted volume without an ownership fix.
+That window is the problem for this app. Mess accounting is reconciled at
+month-end, so a wrong or missing entry typically surfaces *weeks* after it was
+made — long past any Neon restore point. Migrations also run automatically on
+startup (`db.Database.Migrate()` in `Program.cs`), so a bad migration reaches
+production data on deploy with nothing taken beforehand.
 
-Until one of these is done, treat receipt upload as non-durable.
+Neon's own guidance is to keep a logical backup outside Neon for disaster
+recovery. The database is tiny — a full `pg_dump` of a seeded month is ~25 KB,
+~4 KB gzipped — so keeping a long history costs effectively nothing.
+
+### What runs
+
+`.github/workflows/backup.yml` runs `tools/backup-db.sh` nightly at 19:00 UTC
+(01:00 Asia/Dhaka) and on demand from the Actions tab. Each run:
+
+1. dumps the database with `pg_dump --no-owner --no-acl`,
+2. gzips it and rejects the result if it is empty or missing the `Members` table,
+3. **restores it into a throwaway Postgres and counts rows** — so every run
+   proves the backup is usable, not merely present,
+4. uploads it to R2 under `db/<year>/<month>/messapp-<timestamp>.sql.gz`,
+5. also attaches it to the workflow run for 14 days, as a copy that does not
+   depend on R2.
+
+Run the identical script yourself before trusting the schedule:
+
+```bash
+DATABASE_URL='postgresql://…direct-host…/neondb?sslmode=require' \
+VERIFY_DATABASE_URL='postgresql://postgres:pass@localhost:5433/postgres' \
+./tools/backup-db.sh
+```
+
+### Secrets it needs
+
+| Secret | Value |
+| --- | --- |
+| `NEON_DIRECT_DATABASE_URL` | the **direct** Neon URL — the host *without* `-pooler` |
+| `R2_BACKUP_BUCKET` | e.g. `messapp-backups` (a separate bucket from receipts) |
+| `R2_ENDPOINT` | `https://<account-id>.r2.cloudflarestorage.com` |
+| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | an R2 token scoped to that bucket |
+
+`pg_dump` **cannot** run through Neon's pooled endpoint — PgBouncer in
+transaction mode rejects the session-level work a dump needs. The script refuses
+a `-pooler` URL outright rather than risk a partial dump that still exits 0.
+
+### Retention
+
+Set a lifecycle rule on the backup bucket (R2 → bucket → Settings → Object
+lifecycle rules) to expire objects after **90 days**. That covers two full
+billing cycles, which is the window in which a bad entry actually gets noticed.
+A lifecycle rule is better than deleting from the job: it keeps working when the
+job is broken, and the token never needs delete permission.
+
+### Restoring
+
+```bash
+# 1. Fetch the dump you want from R2 (console, or any S3 client).
+# 2. Restore into a FRESH database first and look at it — never straight over production.
+createdb messapp_restore
+gunzip -c messapp-2027-01-01T19-00-00Z.sql.gz | psql "$RESTORE_URL" -v ON_ERROR_STOP=1
+psql "$RESTORE_URL" -c 'SELECT count(*) FROM "Members";'
+```
+
+To promote it, point `ConnectionStrings__DefaultConnection` at the restored
+database rather than overwriting the live one, so the damaged copy survives for
+comparison.
+
+### Known limitations
+
+- **GitHub disables scheduled workflows after 60 days of repository inactivity.**
+  If the repo goes quiet, the backups stop silently. Check the Actions tab
+  monthly, or push any commit to reset the clock.
+- A nightly dump means up to 24 hours of data loss in the worst case. Neon's
+  instant restore covers the recent end; the two are complements, not
+  alternatives.
+- The dump contains every row, including bcrypt password hashes. `backups/` and
+  `*.sql.gz` are gitignored; treat the R2 bucket as sensitive and keep it
+  private.
 
 ## Also outstanding
 

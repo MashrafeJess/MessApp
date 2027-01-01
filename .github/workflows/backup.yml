@@ -1,0 +1,73 @@
+name: Nightly database backup
+
+# Neon's instant restore reaches back 6 hours on Free and 1-30 days on paid
+# plans, and never leaves Neon. Mess accounting is reconciled at month-end, so
+# this keeps a dump outside Neon for long enough to matter.
+on:
+  schedule:
+    # 19:00 UTC = 01:00 Asia/Dhaka, after the day's entries are in.
+    - cron: '0 19 * * *'
+  workflow_dispatch:        # so you can run it by hand from the Actions tab
+
+concurrency:
+  group: db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      # A throwaway Postgres the dump is restored into, so every run proves the
+      # backup is usable rather than merely present.
+      verify:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: verify
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install a matching pg_dump
+        # Ubuntu's default client can lag the Neon server, and pg_dump refuses to
+        # dump a server newer than itself. Pull the current client from PGDG.
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+            https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-18
+          pg_dump --version
+
+      - name: Dump, verify and upload
+        env:
+          # The DIRECT Neon connection, not the '-pooler' one: pg_dump cannot run
+          # through a transaction-mode pooler.
+          DATABASE_URL: ${{ secrets.NEON_DIRECT_DATABASE_URL }}
+          VERIFY_DATABASE_URL: postgresql://postgres:verify@localhost:5432/postgres
+          R2_BUCKET: ${{ secrets.R2_BACKUP_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: ./tools/backup-db.sh
+
+      - name: Keep the archive as a run artifact too
+        # A second copy that does not depend on R2 being reachable or correct.
+        # GitHub expires these; R2 is the copy you actually rely on.
+        uses: actions/upload-artifact@v4
+        with:
+          name: messapp-db-backup
+          path: backups/*.sql.gz
+          retention-days: 14
+          if-no-files-found: error

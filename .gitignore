@@ -18,3 +18,7 @@ npm-debug.log*
 
 # Receipt images written by LocalDiskReceiptStorage in development
 App_Data/
+
+# Local database dumps - these contain every row, including bcrypt hashes
+backups/
+*.sql.gz
