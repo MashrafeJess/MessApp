@@ -1,0 +1,68 @@
+name: CI
+
+# Runs on every push to main and on every pull request, so a broken commit is
+# caught by a machine rather than by the next person who tries to build.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API · build, test, audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          # Every project targets net10.0. Pinned rather than left to the
+          # runner's default, so CI does not silently change SDK under you.
+          dotnet-version: '10.0.x'
+
+      - name: Restore
+        run: dotnet restore MessApp.slnx
+
+      - name: Build
+        # Release, because that is what ships. --no-restore keeps the previous
+        # step honest: if restore were incomplete, this fails instead of hiding it.
+        run: dotnet build MessApp.slnx --configuration Release --no-restore
+
+      - name: Test
+        # The suite uses the EF in-memory provider, so no database is needed.
+        run: dotnet test MessApp.slnx --configuration Release --no-build --verbosity normal
+
+      - name: Audit dependencies
+        # Separate step so a vulnerability reads as "Audit failed", not "Build failed".
+        run: ./tools/check-vulnerable-packages.sh
+
+  mobile:
+    name: Mobile · typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install
+        # ci, not install: respects the lock file exactly and fails if it is
+        # out of step with package.json.
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
