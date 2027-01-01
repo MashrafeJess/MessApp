@@ -5,9 +5,11 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { MessProvider, useMess } from './src/appdata';
+import { ErrorBoundary } from './src/components/ErrorBoundary';
 import { Pill, Sheet } from './src/components/ui';
 import { managerTabs, memberTabs, type TabKey } from './src/navigation';
-import { SessionProvider, useSession } from './src/session';
+import { SessionProvider, SESSION_STORAGE_KEY, useSession } from './src/session';
+import * as storage from './src/storage';
 import { colors, MAX_WIDTH, monthName, radius } from './src/theme';
 import LoginScreen from './src/screens/LoginScreen';
 import MealsScreen from './src/screens/MealsScreen';
@@ -17,10 +19,19 @@ import OverviewScreen from './src/screens/OverviewScreen';
 import RequestsScreen from './src/screens/RequestsScreen';
 
 export default function App() {
+  // Outside the providers, so it still catches a crash in SessionProvider
+  // itself -- which is exactly the case that would otherwise brick the app on
+  // every launch, since a bad stored session is replayed at startup. Clearing
+  // it goes straight to storage because the context may be what failed.
   return (
-    <SessionProvider>
-      <Root />
-    </SessionProvider>
+    <ErrorBoundary
+      onReset={() => { void storage.removeItem(SESSION_STORAGE_KEY); }}
+      resetLabel="Sign out and clear saved data"
+    >
+      <SessionProvider>
+        <Root />
+      </SessionProvider>
+    </ErrorBoundary>
   );
 }
 
@@ -127,11 +138,15 @@ function Shell() {
           <View style={st.errorBox}><Text style={st.errorText}>{error}</Text></View>
         ) : null}
 
-        {tab === 'overview' ? <OverviewScreen go={setTab} /> : null}
-        {tab === 'meals' ? <MealsScreen /> : null}
-        {tab === 'money' ? <MoneyScreen /> : null}
-        {tab === 'requests' ? <RequestsScreen /> : null}
-        {tab === 'more' ? <MoreScreen page={morePage} setPage={setMorePage} /> : null}
+        {/* Scoped to the screen so the header and tab bar survive: the user can
+            switch away, and resetKey clears the error when they do. */}
+        <ErrorBoundary resetKey={`${tab}:${morePage}`} where={current.label}>
+          {tab === 'overview' ? <OverviewScreen go={setTab} /> : null}
+          {tab === 'meals' ? <MealsScreen /> : null}
+          {tab === 'money' ? <MoneyScreen /> : null}
+          {tab === 'requests' ? <RequestsScreen /> : null}
+          {tab === 'more' ? <MoreScreen page={morePage} setPage={setMorePage} /> : null}
+        </ErrorBoundary>
 
         <View style={{ height: 24 }} />
       </ScrollView>

@@ -3,7 +3,9 @@ import { api, memberIdFromToken, setUnauthorizedHandler } from './api';
 import * as storage from './storage';
 import type { AuthResponse, Role } from './types';
 
-const KEY = 'messapp.session';
+/** Exported so crash recovery can clear a corrupt session without the context. */
+export const SESSION_STORAGE_KEY = 'messapp.session';
+const KEY = SESSION_STORAGE_KEY;
 
 export type Session = {
   token: string;
