@@ -48,9 +48,9 @@ Where the key goes:
 | Local dev | `appsettings.Development.json` (gitignored) |
 | Production | `Jwt__Key` environment variable / `fly secrets set` |
 
-Rotating this key invalidates every token already issued; everyone signs in again.
-The mobile app does not yet bounce a 401 back to the login screen, so after a
-rotation users may need to force-close the app or sign out manually.
+Rotating this key invalidates every token already issued; everyone signs in
+again. The app handles that on its own: any 401 on an authenticated request
+clears the stored session and returns to the login screen with a notice.
 
 ## 3. Fly.io
 
@@ -125,24 +125,70 @@ scheme and client IP through both proxies.
 
 ## 5. The Android app
 
-Point the build at the deployed API and build a signed APK:
+The app is bare React Native — no Expo, no cloud build service. It is built
+locally with Gradle, so you need the JDK and the Android SDK:
 
-1. In `mobile/eas.json`, replace `https://CHANGE-ME.your-domain.com` with
-   `https://api.your-domain.com` in the `production-apk` profile.
-2. ```bash
-   cd mobile
-   npx eas-cli@latest login
-   npm run build:apk:prod
-   ```
+```powershell
+winget install --id Microsoft.OpenJDK.17 -e
+winget install --id Google.AndroidStudio -e
+```
 
-EAS generates and stores the signing keystore on first build. **Back it up**
-(`eas credentials`) — losing it means future builds cannot update an installed app.
+Open Android Studio once so it downloads an SDK platform, then confirm
+`ANDROID_HOME` is set (it is usually `%LOCALAPPDATA%\Android\Sdk`).
 
-`mobile/app.config.js` derives Android's cleartext-HTTP permission from the API
-URL, so an `https://` build automatically ships without it. Nothing to toggle.
+### Point it at the API
 
-Share the resulting `.apk` link. Installers must allow "install from unknown
-sources"; updates are manual, so bump `version` in `app.json` when you reissue.
+Set `PRODUCTION_API_URL` in `mobile/src/api.ts` to the deployed base URL. It is
+compiled into release builds; there is no environment variable to forget. Debug
+builds ignore it entirely and use `10.0.2.2` (the emulator's alias for this PC),
+or `DEV_LAN_URL` in the same file when testing on a real phone over Wi-Fi.
+
+### Create the upload keystore — once, and back it up
+
+```bash
+keytool -genkeypair -v -storetype PKCS12 \
+  -keystore messapp-upload.keystore \
+  -alias messapp -keyalg RSA -keysize 2048 -validity 10000
+```
+
+Keep it **outside** the repository. Then put the credentials in
+`%USERPROFILE%\.gradle\gradle.properties`, which is also outside the repo:
+
+```properties
+MESSAPP_STORE_FILE=C:/keys/messapp-upload.keystore
+MESSAPP_STORE_PASSWORD=...
+MESSAPP_KEY_ALIAS=messapp
+MESSAPP_KEY_PASSWORD=...
+```
+
+Losing this key means Play Store will never accept another upload for
+`com.messapp.mobile`. Back it up somewhere you will still have in five years.
+
+If those properties are absent the release build still succeeds, but it signs
+with the **debug** key and prints a warning. That is fine for passing an APK to
+housemates and unacceptable for the Play Store.
+
+### Build
+
+```bash
+cd mobile
+npm run build:apk      # android/app/build/outputs/apk/release/app-release.apk
+npm run build:aab      # android/app/build/outputs/bundle/release/app-release.aab
+```
+
+Release builds set `usesCleartextTraffic="false"` from the build type, so a
+release APK cannot talk to a plain-HTTP API even by accident. Debug builds
+allow it, which is what makes LAN testing work.
+
+Share the `.apk` directly. Installers must allow "install from unknown
+sources"; updates are manual, so bump `versionCode` and `versionName` in
+`mobile/android/app/build.gradle` when you reissue.
+
+### Icons and splash
+
+`tools/make-app-icons.ps1` generates every launcher density, the adaptive and
+monochrome layers, and the splash mark, from one definition. Hand-edited PNGs
+under `res/` are overwritten the next time it runs.
 
 ---
 
@@ -274,6 +320,6 @@ That returns both the exception with its stack and the request summary.
 
 - **Push notifications** are wired server-side to FirebaseAdmin, but the mobile
   app never calls `POST /api/me/push-token`, so nothing is ever delivered.
-- `Microsoft.Bcl.Cryptography` 10.0.2 carries a known high-severity advisory
-  (GHSA-jhxf-6qff-p2jg); it arrives as a transitive dependency and should be
-  pinned to a patched version.
+- **PDF/Excel export cannot be downloaded from the phone.** The endpoints
+  exist and need a bearer token, which the app has no file-download path for.
+  The report screen says so rather than offering a button that fails.

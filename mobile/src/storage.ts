@@ -1,17 +1,17 @@
-import { Platform } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
+import * as Keychain from 'react-native-keychain';
 
-// SecureStore is native-only. On web (handy for recording a demo) fall back to
-// localStorage so the session still survives a reload.
-const web = Platform.OS === 'web';
+/**
+ * Small key/value wrapper over the device keystore, used for the session JWT.
+ *
+ * react-native-keychain stores credential *pairs* rather than loose values, so
+ * each key gets its own `service` entry and the value is kept in the password
+ * field. That is what keeps the token in Android's hardware-backed keystore
+ * instead of plain SharedPreferences, where any rooted device could read it.
+ */
 
 export async function setItem(key: string, value: string): Promise<void> {
   try {
-    if (web) {
-      globalThis.localStorage?.setItem(key, value);
-      return;
-    }
-    await SecureStore.setItemAsync(key, value);
+    await Keychain.setGenericPassword(key, value, { service: key });
   } catch {
     // Storage is a convenience here: never let it break sign-in.
   }
@@ -19,8 +19,8 @@ export async function setItem(key: string, value: string): Promise<void> {
 
 export async function getItem(key: string): Promise<string | null> {
   try {
-    if (web) return globalThis.localStorage?.getItem(key) ?? null;
-    return await SecureStore.getItemAsync(key);
+    const entry = await Keychain.getGenericPassword({ service: key });
+    return entry ? entry.password : null;
   } catch {
     return null;
   }
@@ -28,11 +28,7 @@ export async function getItem(key: string): Promise<string | null> {
 
 export async function removeItem(key: string): Promise<void> {
   try {
-    if (web) {
-      globalThis.localStorage?.removeItem(key);
-      return;
-    }
-    await SecureStore.deleteItemAsync(key);
+    await Keychain.resetGenericPassword({ service: key });
   } catch {
     // ignore
   }

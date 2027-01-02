@@ -5,17 +5,29 @@ import type {
 } from './types';
 
 /**
- * "localhost" means "this device", so the right host depends on where the app runs:
- *  - web / iOS simulator -> localhost
- *  - Android emulator    -> 10.0.2.2 (the emulator's alias for the host machine)
- *  - a real phone        -> set EXPO_PUBLIC_API_URL to the PC's LAN IP
+ * The deployed API. Release builds always use this and nothing else: it is
+ * compiled in, and the release manifest sets usesCleartextTraffic="false", so
+ * a release build physically cannot be pointed at a plain-HTTP address.
  */
-function defaultBaseUrl(): string {
+const PRODUCTION_API_URL = 'https://messapp-api.fly.dev';
+
+/**
+ * Debug only. "localhost" means "this device", so reaching a server on the
+ * development PC needs a different host depending on where the app runs:
+ *  - Android emulator -> 10.0.2.2, the emulator's alias for the host machine
+ *  - a real phone     -> the PC's LAN IP, which has to be set here
+ * Set this to something like 'http://192.168.0.114:5008' to run a debug build
+ * on a physical device; leave it null for the emulator.
+ */
+const DEV_LAN_URL: string | null = null;
+
+function devBaseUrl(): string {
+  if (DEV_LAN_URL) return DEV_LAN_URL;
   if (Platform.OS === 'android') return 'http://10.0.2.2:5008';
   return 'http://localhost:5008';
 }
 
-export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? defaultBaseUrl()).replace(/\/$/, '');
+export const API_URL = (__DEV__ ? devBaseUrl() : PRODUCTION_API_URL).replace(/\/$/, '');
 
 export class ApiError extends Error {
   status: number;
@@ -107,22 +119,63 @@ function safeParse(text: string): any {
   }
 }
 
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/**
+ * Decodes base64url to bytes, then those bytes as UTF-8.
+ *
+ * Deliberately self-contained rather than calling the `atob` and `TextDecoder`
+ * globals. Those come from the JS engine, not from React Native, so whether
+ * they exist depends on the Hermes build the app happens to be compiled
+ * against. The old code guarded with `typeof atob !== 'function'` and returned
+ * null, which turns a missing global into a silently wrong session -- memberId
+ * comes out null and every member-scoped screen quietly misbehaves. Thirty
+ * lines of arithmetic is worth not having that failure mode.
+ */
+function decodeBase64Url(input: string): string {
+  const normalised = input.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+
+  const bytes: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const char of normalised) {
+    const value = B64_ALPHABET.indexOf(char);
+    if (value < 0) throw new Error('not base64');
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((buffer >> bits) & 0xff);
+    }
+  }
+
+  // UTF-8 -> string. JWT claims are usually ASCII, but a member name is not
+  // guaranteed to be, and a mis-decode here would throw in JSON.parse.
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    let code: number;
+    if (b < 0x80) {
+      code = b;
+    } else if (b < 0xe0) {
+      code = ((b & 0x1f) << 6) | (bytes[++i] & 0x3f);
+    } else if (b < 0xf0) {
+      code = ((b & 0x0f) << 12) | ((bytes[++i] & 0x3f) << 6) | (bytes[++i] & 0x3f);
+    } else {
+      code = ((b & 0x07) << 18) | ((bytes[++i] & 0x3f) << 12)
+           | ((bytes[++i] & 0x3f) << 6) | (bytes[++i] & 0x3f);
+    }
+    out += String.fromCodePoint(code);
+  }
+  return out;
+}
+
 /** The token carries memberId; the login response does not. */
 export function memberIdFromToken(token: string): number | null {
   try {
     const payload = token.split('.')[1];
     if (!payload) return null;
-    const normalised = payload.replace(/-/g, '+').replace(/_/g, '/');
-    const padded = normalised + '='.repeat((4 - (normalised.length % 4)) % 4);
-    // atob is global in React Native (0.74+) and in every browser.
-    if (typeof atob !== 'function') return null;
-    const json = decodeURIComponent(
-      atob(padded)
-        .split('')
-        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-        .join(''),
-    );
-    const claims = JSON.parse(json);
+    const claims = JSON.parse(decodeBase64Url(payload));
     const raw = claims.memberId;
     const value = typeof raw === 'string' ? parseInt(raw, 10) : raw;
     return Number.isFinite(value) && value > 0 ? value : null;

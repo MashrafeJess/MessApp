@@ -1,9 +1,8 @@
 import { useState } from 'react';
 import {
   ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable,
-  ScrollView, StyleSheet, Text, TextInput, View,
+  ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { StatusBar } from 'expo-status-bar';
 import { API_URL } from '../api';
 import { useSession } from '../session';
 import { colors, MAX_WIDTH, radius } from '../theme';
@@ -46,7 +45,7 @@ export default function LoginScreen() {
 
   return (
     <View style={styles.screen}>
-      <StatusBar style="dark" />
+      <StatusBar barStyle="dark-content" />
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
           <View style={styles.topBar}>

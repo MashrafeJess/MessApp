@@ -1,0 +1,10 @@
+
+# --- Android (bare React Native) ---
+android/.gradle/
+android/.cxx/
+android/build/
+android/app/build/
+android/local.properties
+*.keystore
+!android/app/debug.keystore
+*.jks

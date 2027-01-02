@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator, Platform, Pressable, RefreshControl, SafeAreaView, ScrollView,
-  StyleSheet, Text, View,
+  StatusBar, StyleSheet, Text, View,
 } from 'react-native';
-import { StatusBar } from 'expo-status-bar';
 import { MessProvider, useMess } from './src/appdata';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
 import { Pill, Sheet } from './src/components/ui';
@@ -41,9 +40,9 @@ function Root() {
   if (restoring) {
     return (
       <View style={st.splash}>
-        <StatusBar style="dark" />
+        <StatusBar barStyle="dark-content" />
         <View style={st.splashMark}><Text style={st.splashMarkText}>M</Text></View>
-        <ActivityIndicator color={colors.primary} />
+        <ActivityIndicator color={colors.primary} style={st.splashSpinner} />
       </View>
     );
   }
@@ -88,7 +87,7 @@ function Shell() {
 
   return (
     <SafeAreaView style={st.safe}>
-      <StatusBar style="dark" />
+      <StatusBar barStyle="dark-content" />
 
       <View style={st.header}>
         <View style={st.headerTop}>
@@ -204,12 +203,19 @@ function Shell() {
 
 const st = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
-  splash: { flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center', gap: 22 },
+  // The mark is the only child that takes part in centring, and the spinner is
+  // positioned off the centre line, so the mark lands on the exact midpoint of
+  // the screen -- which is where the native splash (Theme.App.SplashScreen in
+  // android/.../styles.xml) draws the same mark at 54dp. Laying the two out as a
+  // centred group instead would push the mark ~21dp up and make the handover
+  // from the native splash to this one visibly jump.
+  splash: { flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' },
   splashMark: {
     width: 54, height: 54, borderRadius: 17, backgroundColor: colors.primary,
     alignItems: 'center', justifyContent: 'center',
   },
   splashMarkText: { color: '#FFFFFF', fontSize: 26, fontWeight: '800' },
+  splashSpinner: { position: 'absolute', top: '50%', marginTop: 49 },
 
   header: {
     backgroundColor: colors.bg, borderBottomWidth: 1, borderBottomColor: colors.border,

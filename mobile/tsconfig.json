@@ -1,6 +1,12 @@
 {
-  "extends": "expo/tsconfig.base",
+  "extends": "@react-native/typescript-config",
   "compilerOptions": {
-    "strict": true
-  }
+    "strict": true,
+    // The shared React Native config declares Jest's globals. There are no
+    // mobile tests, so the package is not installed and the reference would
+    // fail to resolve.
+    "types": []
+  },
+  "include": ["index.js", "App.tsx", "src", "*.js"],
+  "exclude": ["node_modules", "android", "ios"]
 }

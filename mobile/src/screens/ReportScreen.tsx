@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { api } from '../api';
 import { useMess } from '../appdata';
 import { useSession } from '../session';
@@ -20,7 +20,6 @@ export default function ReportScreen() {
   const [notice, setNotice] = useState('');
   const [closing, setClosing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [exporting, setExporting] = useState<'pdf' | 'excel' | null>(null);
 
   const load = useCallback(async () => {
     if (!month) {
@@ -58,29 +57,6 @@ export default function ReportScreen() {
       setClosing(false);
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function download(kind: 'pdf' | 'excel') {
-    if (!month) return;
-    setError('');
-    setExporting(kind);
-    try {
-      const response = await api.reportBlob(token, month.id, kind);
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `mess-${monthName(month.month).toLowerCase()}-${month.year}.${kind === 'pdf' ? 'pdf' : 'xlsx'}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setNotice(`The ${kind === 'pdf' ? 'PDF' : 'Excel'} report has been downloaded.`);
-    } catch (e: any) {
-      setError(e?.message ?? 'Could not build that report.');
-    } finally {
-      setExporting(null);
     }
   }
 
@@ -148,33 +124,15 @@ export default function ReportScreen() {
       <Text style={st.tableHint}>Scroll the table sideways to see every column.</Text>
 
       <SectionTitle title="Export" />
-      {Platform.OS === 'web' ? (
-        <View style={st.exportRow}>
-          <Button
-            loading={exporting === 'pdf'}
-            onPress={() => download('pdf')}
-            style={{ flex: 1 }}
-            title="Download PDF"
-            variant="secondary"
-          />
-          <Button
-            loading={exporting === 'excel'}
-            onPress={() => download('excel')}
-            style={{ flex: 1 }}
-            title="Download Excel"
-            variant="secondary"
-          />
-        </View>
-      ) : (
-        <Card>
-          <Text style={st.exportNote}>
-            The API builds PDF and Excel copies of this sheet at{'\n'}
-            <Text style={st.mono}>/api/months/{month.id}/reports/pdf</Text> and{' '}
-            <Text style={st.mono}>…/excel</Text>.{'\n\n'}
-            Open the app in a browser to download them.
-          </Text>
-        </Card>
-      )}
+      <Card>
+        <Text style={st.exportNote}>
+          The API builds PDF and Excel copies of this sheet at{'\n'}
+          <Text style={st.mono}>/api/months/{month.id}/reports/pdf</Text> and{' '}
+          <Text style={st.mono}>…/excel</Text>.{'\n\n'}
+          Both need your sign-in token, so fetch them from a desktop rather than
+          a browser address bar. Downloading them in the app is not built yet.
+        </Text>
+      </Card>
 
       {!summary.isClosed ? (
         <>
@@ -234,7 +192,6 @@ const st = StyleSheet.create({
 
   tableHint: { color: colors.mutedLight, fontSize: 10.5, marginTop: 8, paddingHorizontal: 4 },
 
-  exportRow: { flexDirection: 'row', gap: 10 },
   exportNote: { color: colors.muted, fontSize: 12.5, lineHeight: 20 },
   mono: { color: colors.ink, fontWeight: '700' },
 

@@ -44,7 +44,7 @@ jobs:
         run: ./tools/check-vulnerable-packages.sh
 
   mobile:
-    name: Mobile · typecheck
+    name: Mobile · typecheck, bundle
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -66,3 +66,24 @@ jobs:
 
       - name: Typecheck
         run: npx tsc --noEmit
+
+      # Stronger than the typecheck: this resolves every import and runs the
+      # real release transform, so it catches a missing dependency or a broken
+      # entry point that tsc alone would pass.
+      - name: Bundle (release)
+        run: |
+          npx react-native bundle \
+            --platform android \
+            --dev false \
+            --entry-file index.js \
+            --bundle-output /tmp/index.android.bundle
+
+      # A release build must not carry a development API address. __DEV__ dead
+      # code elimination strips them; this fails the build if it ever stops.
+      - name: Assert no dev API URL in the release bundle
+        run: |
+          if grep -qE 'http://(10\.0\.2\.2|localhost|192\.168\.)' /tmp/index.android.bundle; then
+            echo "::error::A development API URL reached the release bundle."
+            exit 1
+          fi
+          echo "No development URLs in the release bundle." 

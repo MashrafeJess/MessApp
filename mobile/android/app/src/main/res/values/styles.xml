@@ -1,0 +1,24 @@
+<resources>
+
+    <!-- Base application theme. -->
+    <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:editTextBackground">@drawable/rn_edit_text_material</item>
+    </style>
+
+    <!--
+      The launch theme. Android shows this the instant the process starts,
+      before any JavaScript has loaded, which is what removes the white flash
+      on a cold start. postSplashScreenTheme is what the activity switches to
+      once installSplashScreen() in MainActivity hands over.
+
+      The background and the mark are deliberately identical to the splash
+      App.tsx renders while it restores the session, so the native screen and
+      the JS one are indistinguishable and the handover is invisible.
+    -->
+    <style name="Theme.App.SplashScreen" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splashscreen_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splashscreen_logo</item>
+        <item name="postSplashScreenTheme">@style/AppTheme</item>
+    </style>
+
+</resources>
